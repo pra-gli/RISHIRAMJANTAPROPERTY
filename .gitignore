@@ -1,0 +1,33 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Secrets, keys, and certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+
+# Database dumps and local backups
+*.sql.gz
+*.dump
+*.bak
+backups/
+
+# Docker local overrides
+docker-compose.override.yml
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs
+*.log

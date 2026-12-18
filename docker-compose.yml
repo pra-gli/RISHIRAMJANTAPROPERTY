@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgis/postgis:17-3.7
+    container_name: rrjp-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rishi_property}
+      POSTGRES_USER: ${POSTGRES_USER:-rrjp_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - rrjp_postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-rrjp_app} -d $${POSTGRES_DB:-rishi_property}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  rrjp_postgres_data:
+    name: rrjp_postgres_data
