@@ -10,6 +10,17 @@ export interface AppConfig {
   database: {
     url: string;
   };
+  auth: {
+    jwtAccessSecret: string;
+    jwtAccessExpiresIn: string;
+    jwtIssuer: string;
+    jwtAudience: string;
+    refreshTokenPepper: string;
+    refreshTokenTtlDays: number;
+    cookieSecure: boolean;
+    roleExpirySweepIntervalMs: number;
+    roleExpirySchedulerEnabled: boolean;
+  };
 }
 
 /**
@@ -47,17 +58,38 @@ export default (): AppConfig => {
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0);
 
+  const envName = process.env.NODE_ENV ?? 'development';
+
   return {
     app: {
       name: process.env.APP_NAME ?? 'Rishi Ram Janta Property API',
       version: process.env.APP_VERSION ?? '0.1.0',
-      env: process.env.NODE_ENV ?? 'development',
+      env: envName,
       host: process.env.HOST ?? '127.0.0.1',
       port: Number.parseInt(process.env.PORT ?? '3000', 10),
       corsOrigins,
     },
     database: {
       url: resolveDatabaseUrl(process.env),
+    },
+    auth: {
+      jwtAccessSecret: process.env.JWT_ACCESS_SECRET ?? '',
+      jwtAccessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN ?? '15m',
+      jwtIssuer: 'rrjp-api',
+      jwtAudience: 'rrjp-clients',
+      refreshTokenPepper: process.env.REFRESH_TOKEN_PEPPER ?? '',
+      refreshTokenTtlDays: Number.parseInt(
+        process.env.REFRESH_TOKEN_TTL_DAYS ?? '30',
+        10,
+      ),
+      cookieSecure:
+        process.env.COOKIE_SECURE === 'true' || envName === 'production',
+      roleExpirySweepIntervalMs: Number.parseInt(
+        process.env.ROLE_EXPIRY_SWEEP_INTERVAL_MS ?? '60000',
+        10,
+      ),
+      roleExpirySchedulerEnabled:
+        process.env.ROLE_EXPIRY_SCHEDULER_ENABLED !== 'false',
     },
   };
 };

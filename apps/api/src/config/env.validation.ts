@@ -1,11 +1,13 @@
-import { plainToInstance, Type } from 'class-transformer';
+import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEnum,
   IsInt,
   IsOptional,
   IsString,
   Max,
   Min,
+  MinLength,
   validateSync,
 } from 'class-validator';
 
@@ -13,6 +15,16 @@ export enum Environment {
   Development = 'development',
   Test = 'test',
   Production = 'production',
+}
+
+function toBoolean(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') return true;
+    if (normalized === 'false') return false;
+  }
+  return fallback;
 }
 
 class EnvironmentVariables {
@@ -69,6 +81,42 @@ class EnvironmentVariables {
   @IsString()
   @IsOptional()
   POSTGRES_PASSWORD?: string;
+
+  @IsString()
+  @MinLength(32)
+  JWT_ACCESS_SECRET!: string;
+
+  @IsString()
+  @IsOptional()
+  JWT_ACCESS_EXPIRES_IN = '15m';
+
+  @IsString()
+  @MinLength(32)
+  REFRESH_TOKEN_PEPPER!: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  @IsOptional()
+  REFRESH_TOKEN_TTL_DAYS = 30;
+
+  @Transform(({ value }) => toBoolean(value, false))
+  @IsBoolean()
+  @IsOptional()
+  COOKIE_SECURE = false;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1000)
+  @Max(86_400_000)
+  @IsOptional()
+  ROLE_EXPIRY_SWEEP_INTERVAL_MS = 60_000;
+
+  @Transform(({ value }) => toBoolean(value, true))
+  @IsBoolean()
+  @IsOptional()
+  ROLE_EXPIRY_SCHEDULER_ENABLED = true;
 }
 
 export function validateEnv(
@@ -112,5 +160,12 @@ export function validateEnv(
     CORS_ORIGINS: validatedConfig.CORS_ORIGINS,
     POSTGRES_HOST: validatedConfig.POSTGRES_HOST,
     POSTGRES_PORT: validatedConfig.POSTGRES_PORT,
+    JWT_ACCESS_EXPIRES_IN: validatedConfig.JWT_ACCESS_EXPIRES_IN,
+    REFRESH_TOKEN_TTL_DAYS: validatedConfig.REFRESH_TOKEN_TTL_DAYS,
+    COOKIE_SECURE: validatedConfig.COOKIE_SECURE,
+    ROLE_EXPIRY_SWEEP_INTERVAL_MS:
+      validatedConfig.ROLE_EXPIRY_SWEEP_INTERVAL_MS,
+    ROLE_EXPIRY_SCHEDULER_ENABLED:
+      validatedConfig.ROLE_EXPIRY_SCHEDULER_ENABLED,
   };
 }
