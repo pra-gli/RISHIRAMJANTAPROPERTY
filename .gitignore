@@ -31,3 +31,11 @@ desktop.ini
 
 # Logs
 *.log
+
+# Node.js / NestJS / Build artifacts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.eslintcache
+apps/api/src/generated/

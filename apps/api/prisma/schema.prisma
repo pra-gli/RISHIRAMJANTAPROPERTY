@@ -1,0 +1,14 @@
+// Prisma schema for Rishi Ram Janta Property
+// Connection URL is configured in prisma.config.ts via DATABASE_URL.
+// Business domain models will be added in subsequent phases.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
