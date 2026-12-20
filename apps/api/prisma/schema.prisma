@@ -1,4 +1,4 @@
-// Prisma schema for Rishi Ram Janta Property — Phase 2: Identity, Accounts, Auth, RBAC & Audit
+// Prisma schema for Rishi Ram Janta Property — Phase 2 (Identity/RBAC/Audit) & Phase 3 (Property Marketplace)
 // All application tables live in PostgreSQL schema "app"; "public" is reserved for PostGIS.
 
 generator client {
@@ -104,6 +104,31 @@ model User {
   auditLogs          AuditLog[]          @relation("AuditActor")
   securityEvents     SecurityEvent[]
 
+  // Phase 3 inverse relations
+  ownedProperties            Property[]              @relation("PropertyOwner")
+  createdProperties          Property[]              @relation("PropertyCreatedBy")
+  submittedProperties        Property[]              @relation("PropertySubmittedBy")
+  approvedProperties         Property[]              @relation("PropertyApprovedBy")
+  publishedProperties        Property[]              @relation("PropertyPublishedBy")
+  deletedProperties          Property[]              @relation("PropertyDeletedBy")
+  consentedAddresses         PropertyAddress[]       @relation("AddressConsentBy")
+  approvedAddressDisclosures PropertyAddress[]       @relation("AddressDisclosureApprovedBy")
+  uploadedMedia              PropertyMedia[]         @relation("MediaUploadedBy")
+  moderatedMedia             PropertyMedia[]         @relation("MediaModeratedBy")
+  deletedMedia               PropertyMedia[]         @relation("MediaDeletedBy")
+  uploadedDocuments          PropertyDocument[]      @relation("DocumentUploadedBy")
+  verifiedDocuments          PropertyDocument[]      @relation("DocumentVerifiedBy")
+  archivedDocuments          PropertyDocument[]      @relation("DocumentArchivedBy")
+  assignedReviews            PropertyReview[]        @relation("ReviewAssignedReviewer")
+  decidedReviews             PropertyReview[]        @relation("ReviewDecidedBy")
+  propertyStatusChanges      PropertyStatusHistory[] @relation("StatusHistoryChangedBy")
+  submittedInquiries         PropertyInquiry[]       @relation("InquiryBuyer")
+  closedInquiries            PropertyInquiry[]       @relation("InquiryClosedBy")
+  brokerAssignmentsReceived  BrokerAssignment[]      @relation("BrokerAssignedTo")
+  brokerAssignmentsCreated   BrokerAssignment[]      @relation("BrokerAssignedBy")
+  brokerAssignmentsEnded     BrokerAssignment[]      @relation("BrokerUnassignedBy")
+  propertyNotifications      NotificationOutbox[]    @relation("NotificationRecipient")
+
   @@index([status, userCategory])
   @@index([createdAt])
   @@map("users")
@@ -148,7 +173,10 @@ model Branch {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  userRoles UserRole[]
+  userRoles         UserRole[]
+  properties        Property[]
+  propertyInquiries PropertyInquiry[]
+  brokerAssignments BrokerAssignment[]
 
   @@index([isActive])
   @@map("branches")
@@ -353,5 +381,639 @@ model SecurityEvent {
   @@index([userId, createdAt])
   @@index([eventType])
   @@map("security_events")
+  @@schema("app")
+}
+
+// =============================================================================
+// Phase 3: Property Management & Marketplace Enums (20) & Models (13)
+// =============================================================================
+
+enum PropertyCategory {
+  LAND
+  RESIDENTIAL_HOUSE
+  COMMERCIAL_BUILDING
+  APARTMENT_FLAT
+  MIXED_USE
+  OTHER
+
+  @@schema("app")
+}
+
+enum ListingPurpose {
+  SALE
+  RENT
+  LEASE
+
+  @@schema("app")
+}
+
+enum PublicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  PUBLISHED
+  PAUSED
+  WITHDRAWN
+  EXPIRED
+
+  @@schema("app")
+}
+
+enum TransactionStatus {
+  NONE
+  AVAILABLE
+  IN_NEGOTIATION
+  UNDER_OFFER
+  SOLD
+  LEASED
+  OFF_MARKET
+
+  @@schema("app")
+}
+
+enum StatusHistoryActorType {
+  USER
+  SYSTEM
+
+  @@schema("app")
+}
+
+enum PriceUnit {
+  TOTAL
+  PER_ROPANI
+  PER_AANA
+  PER_BIGHA
+  PER_KATTHA
+  PER_SQ_FT
+  PER_SQ_METER
+  PER_MONTH
+  PER_YEAR
+  PER_TERM
+
+  @@schema("app")
+}
+
+enum RentalPeriod {
+  DAILY
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  YEARLY
+  CUSTOM_TERM
+
+  @@schema("app")
+}
+
+enum PaymentFrequency {
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  YEARLY
+  UPFRONT_FULL
+
+  @@schema("app")
+}
+
+enum MeasurementSystem {
+  ROPANI_SYSTEM
+  BIGHA_SYSTEM
+  SQ_FT
+  SQ_METER
+
+  @@schema("app")
+}
+
+enum PropertyMediaType {
+  IMAGE
+  FLOOR_PLAN
+
+  @@schema("app")
+}
+
+enum MediaProcessingStatus {
+  PENDING
+  PROCESSED
+  FAILED
+
+  @@schema("app")
+}
+
+enum MediaModerationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+
+  @@schema("app")
+}
+
+enum PropertyDocumentType {
+  LALPURJA
+  OWNERSHIP_DEED
+  CITIZENSHIP_ID
+  TAX_RECEIPT
+  BLUEPRINT_TRACE
+  AUTHORIZATION_LETTER
+  COMPANY_REG
+  OTHER
+
+  @@schema("app")
+}
+
+enum DocumentVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+
+  @@schema("app")
+}
+
+enum ReviewDecision {
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+
+  @@schema("app")
+}
+
+enum AssignmentScope {
+  LISTING_VERIFICATION
+  LISTING_MANAGEMENT
+  DEAL_LEAD
+  INQUIRY_HANDLING
+
+  @@schema("app")
+}
+
+enum InquiryStatus {
+  NEW
+  ACKNOWLEDGED
+  BROKER_ASSIGNED
+  SITE_VISIT_REQUESTED
+  IN_PROGRESS
+  CLOSED_CONVERTED
+  CLOSED_NOT_INTERESTED
+  SPAM_REJECTED
+
+  @@schema("app")
+}
+
+enum PublicLocationPrecision {
+  NONE
+  EXACT_OPTED_IN
+  WARD_BOUNDED_APPROXIMATE
+  MUNICIPALITY_APPROXIMATE
+
+  @@schema("app")
+}
+
+enum OutboxEventStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  CANCELLED
+  FAILED
+
+  @@schema("app")
+}
+
+enum PropertyOutboxEventType {
+  LISTING_EXPIRY_REMINDER_14D
+  LISTING_EXPIRY_REMINDER_7D
+  LISTING_EXPIRED
+
+  @@schema("app")
+}
+
+model PropertyType {
+  id                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code                       String           @unique @db.VarChar(60)
+  nameEn                     String           @map("name_en") @db.VarChar(100)
+  nameNe                     String           @map("name_ne") @db.VarChar(100)
+  category                   PropertyCategory
+  requiresLandMeasurement    Boolean          @default(true) @map("requires_land_measurement")
+  requiresBuiltUpMeasurement Boolean          @default(false) @map("requires_built_up_measurement")
+  isActive                   Boolean          @default(true) @map("is_active")
+  sortOrder                  Int              @default(0) @map("sort_order")
+  createdAt                  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  properties Property[]
+
+  @@index([category, isActive, sortOrder])
+  @@map("property_types")
+  @@schema("app")
+}
+
+model Property {
+  id                        String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyCode              String            @unique @map("property_code") @db.VarChar(32)
+  slug                      String            @unique @db.VarChar(180)
+  ownerUserId               String            @map("owner_user_id") @db.Uuid
+  createdByUserId           String            @map("created_by_user_id") @db.Uuid
+  branchId                  String            @map("branch_id") @db.Uuid
+  propertyTypeId            String            @map("property_type_id") @db.Uuid
+  title                     String            @db.VarChar(200)
+  titleNe                   String?           @map("title_ne") @db.VarChar(200)
+  description               String            @db.Text
+  descriptionNe             String?           @map("description_ne") @db.Text
+  purpose                   ListingPurpose
+  askingPriceNpr            Decimal           @map("asking_price_npr") @db.Decimal(16, 2)
+  priceUnit                 PriceUnit         @map("price_unit")
+  isNegotiable              Boolean           @default(true) @map("is_negotiable")
+  rentalPeriod              RentalPeriod?     @map("rental_period")
+  paymentFrequency          PaymentFrequency? @map("payment_frequency")
+  securityDepositNpr        Decimal?          @map("security_deposit_npr") @db.Decimal(16, 2)
+  minimumLeaseMonths        Int?              @map("minimum_lease_months")
+  canonicalAreaSqMeters     Decimal           @default(0) @map("canonical_area_sq_meters") @db.Decimal(18, 6)
+  derivedAreaSqFeet         Decimal           @default(0) @map("derived_area_sq_feet") @db.Decimal(18, 4)
+  areaDisplaySummary        String            @default("") @map("area_display_summary") @db.VarChar(120)
+  builtUpAreaSqFeet         Decimal?          @map("built_up_area_sq_feet") @db.Decimal(18, 4)
+  builtUpAreaSqMeters       Decimal?          @map("built_up_area_sq_meters") @db.Decimal(18, 6)
+  carpetAreaSqFeet          Decimal?          @map("carpet_area_sq_feet") @db.Decimal(18, 4)
+  bedrooms                  Int?
+  bathrooms                 Int?
+  floors                    Int?
+  roadWidthFeet             Decimal?          @map("road_width_feet") @db.Decimal(6, 2)
+  facingDirection           String?           @map("facing_direction") @db.VarChar(40)
+  publicationStatus         PublicationStatus @default(DRAFT) @map("publication_status")
+  transactionStatus         TransactionStatus @default(NONE) @map("transaction_status")
+  submittedAt               DateTime?         @map("submitted_at") @db.Timestamptz(6)
+  submittedByUserId         String?           @map("submitted_by_user_id") @db.Uuid
+  approvedAt                DateTime?         @map("approved_at") @db.Timestamptz(6)
+  approvedByUserId          String?           @map("approved_by_user_id") @db.Uuid
+  approvedReviewId          String?           @unique @map("approved_review_id") @db.Uuid
+  publishedAt               DateTime?         @map("published_at") @db.Timestamptz(6)
+  publishedByUserId         String?           @map("published_by_user_id") @db.Uuid
+  expiresAt                 DateTime?         @map("expires_at") @db.Timestamptz(6)
+  expiryCycleSeq            Int               @default(0) @map("expiry_cycle_seq")
+  expiryReminder14dQueuedAt DateTime?         @map("expiry_reminder_14d_queued_at") @db.Timestamptz(6)
+  expiryReminder7dQueuedAt  DateTime?         @map("expiry_reminder_7d_queued_at") @db.Timestamptz(6)
+  soldAt                    DateTime?         @map("sold_at") @db.Timestamptz(6)
+  publicSoldMonth           String?           @map("public_sold_month") @db.VarChar(7)
+  leasedAt                  DateTime?         @map("leased_at") @db.Timestamptz(6)
+  allowPublicSoldShowcase   Boolean           @default(true) @map("allow_public_sold_showcase")
+  isFeatured                Boolean           @default(false) @map("is_featured")
+  featuredRank              Int?              @map("featured_rank")
+  featuredUntil             DateTime?         @map("featured_until") @db.Timestamptz(6)
+  hideExactPinPublicly      Boolean           @default(true) @map("hide_exact_pin_publicly")
+  version                   Int               @default(1)
+  deletedAt                 DateTime?         @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId           String?           @map("deleted_by_user_id") @db.Uuid
+  deletionReason            String?           @map("deletion_reason") @db.VarChar(500)
+  createdAt                 DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner          User            @relation("PropertyOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  createdBy      User            @relation("PropertyCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  submittedBy    User?           @relation("PropertySubmittedBy", fields: [submittedByUserId], references: [id], onDelete: Restrict)
+  approvedBy     User?           @relation("PropertyApprovedBy", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+  publishedBy    User?           @relation("PropertyPublishedBy", fields: [publishedByUserId], references: [id], onDelete: Restrict)
+  deletedBy      User?           @relation("PropertyDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+  branch         Branch          @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  propertyType   PropertyType    @relation(fields: [propertyTypeId], references: [id], onDelete: Restrict)
+  approvedReview PropertyReview? @relation("PropertyApprovedReview", fields: [approvedReviewId], references: [id], onDelete: Restrict)
+
+  address           PropertyAddress?
+  landParcels       LandParcel[]
+  amenities         PropertyAmenity[]
+  media             PropertyMedia[]
+  documents         PropertyDocument[]
+  reviews           PropertyReview[]        @relation("PropertyReviews")
+  statusHistory     PropertyStatusHistory[]
+  inquiries         PropertyInquiry[]
+  brokerAssignments BrokerAssignment[]
+  outboxEvents      NotificationOutbox[]
+
+  @@index([ownerUserId, publicationStatus])
+  @@index([branchId, publicationStatus])
+  @@index([propertyTypeId, purpose])
+  @@index([createdAt])
+  @@map("properties")
+  @@schema("app")
+}
+
+model PropertyAddress {
+  id                                      String                                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId                              String                                @unique @map("property_id") @db.Uuid
+  province                                String                                @db.VarChar(80)
+  district                                String                                @db.VarChar(80)
+  municipality                            String                                @db.VarChar(120)
+  wardNumber                              Int                                   @map("ward_number")
+  toleLocality                            String                                @map("tole_locality") @db.VarChar(150)
+  landmark                                String?                               @db.VarChar(200)
+  privateStreetNote                       String?                               @map("private_street_note") @db.VarChar(250)
+  exactLatitude                           Decimal?                              @map("exact_latitude") @db.Decimal(10, 7)
+  exactLongitude                          Decimal?                              @map("exact_longitude") @db.Decimal(10, 7)
+  exactLocation                           Unsupported("geometry(Point, 4326)")? @map("exact_location")
+  exactLocationDisclosureConsentAt        DateTime?                             @map("exact_location_disclosure_consent_at") @db.Timestamptz(6)
+  exactLocationDisclosureConsentByUserId  String?                               @map("exact_location_disclosure_consent_by_user_id") @db.Uuid
+  exactLocationDisclosureApprovedAt       DateTime?                             @map("exact_location_disclosure_approved_at") @db.Timestamptz(6)
+  exactLocationDisclosureApprovedByUserId String?                               @map("exact_location_disclosure_approved_by_user_id") @db.Uuid
+  publicLatitude                          Decimal?                              @map("public_latitude") @db.Decimal(10, 7)
+  publicLongitude                         Decimal?                              @map("public_longitude") @db.Decimal(10, 7)
+  publicLocation                          Unsupported("geometry(Point, 4326)")? @map("public_location")
+  publicRadiusMeters                      Int?                                  @map("public_radius_meters")
+  publicPrecision                         PublicLocationPrecision               @default(NONE) @map("public_precision")
+  isAdministrativeReferencePin            Boolean                               @default(false) @map("is_administrative_reference_pin")
+  createdAt                               DateTime                              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                               DateTime                              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property             Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  disclosureConsentBy  User?    @relation("AddressConsentBy", fields: [exactLocationDisclosureConsentByUserId], references: [id], onDelete: Restrict)
+  disclosureApprovedBy User?    @relation("AddressDisclosureApprovedBy", fields: [exactLocationDisclosureApprovedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([province, district, municipality, wardNumber])
+  @@index([publicPrecision])
+  @@map("property_addresses")
+  @@schema("app")
+}
+
+model LandParcel {
+  id                    String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId            String            @map("property_id") @db.Uuid
+  parcelLabel           String            @map("parcel_label") @db.VarChar(80)
+  measurementSystem     MeasurementSystem @map("measurement_system")
+  ropani                Int?
+  aana                  Int?
+  paisa                 Int?
+  daam                  Decimal?          @db.Decimal(6, 2)
+  bigha                 Int?
+  kattha                Int?
+  dhur                  Decimal?          @db.Decimal(6, 2)
+  enteredAreaValue      Decimal?          @map("entered_area_value") @db.Decimal(18, 4)
+  canonicalAreaSqMeters Decimal           @map("canonical_area_sq_meters") @db.Decimal(18, 6)
+  derivedAreaSqFeet     Decimal           @map("derived_area_sq_feet") @db.Decimal(18, 4)
+  sheetNumber           String?           @map("sheet_number") @db.VarChar(60)
+  kittaNumber           String?           @map("kitta_number") @db.VarChar(60)
+  sortOrder             Int               @default(0) @map("sort_order")
+  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, sortOrder])
+  @@map("land_parcels")
+  @@schema("app")
+}
+
+model Amenity {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String   @unique @db.VarChar(60)
+  nameEn    String   @map("name_en") @db.VarChar(100)
+  nameNe    String   @map("name_ne") @db.VarChar(100)
+  category  String   @db.VarChar(60)
+  iconName  String?  @map("icon_name") @db.VarChar(60)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  properties PropertyAmenity[]
+
+  @@index([category, isActive, sortOrder])
+  @@map("amenities")
+  @@schema("app")
+}
+
+model PropertyAmenity {
+  propertyId String   @map("property_id") @db.Uuid
+  amenityId  String   @map("amenity_id") @db.Uuid
+  valueText  String?  @map("value_text") @db.VarChar(120)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  amenity  Amenity  @relation(fields: [amenityId], references: [id], onDelete: Restrict)
+
+  @@id([propertyId, amenityId])
+  @@index([amenityId])
+  @@map("property_amenities")
+  @@schema("app")
+}
+
+model PropertyMedia {
+  id                      String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId              String                @map("property_id") @db.Uuid
+  uploadedByUserId        String                @map("uploaded_by_user_id") @db.Uuid
+  mediaType               PropertyMediaType     @default(IMAGE) @map("media_type")
+  stagingBucket           String                @map("staging_bucket") @db.VarChar(100)
+  stagingObjectKey        String                @unique @map("staging_object_key") @db.VarChar(500)
+  cleanBucket             String?               @map("clean_bucket") @db.VarChar(100)
+  cleanObjectKey          String?               @unique @map("clean_object_key") @db.VarChar(500)
+  pendingCleanObjectKey   String?               @unique @map("pending_clean_object_key") @db.VarChar(500)
+  promotionToken          String?               @map("promotion_token") @db.Uuid
+  promotionLeaseExpiresAt DateTime?             @map("promotion_lease_expires_at") @db.Timestamptz(6)
+  mimeType                String                @map("mime_type") @db.VarChar(100)
+  fileSizeBytes           Int                   @map("file_size_bytes")
+  widthPx                 Int?                  @map("width_px")
+  heightPx                Int?                  @map("height_px")
+  sha256Hex               String?               @map("sha256_hex") @db.VarChar(64)
+  processingStatus        MediaProcessingStatus @default(PENDING) @map("processing_status")
+  processingError         String?               @map("processing_error") @db.VarChar(255)
+  moderationStatus        MediaModerationStatus @default(PENDING) @map("moderation_status")
+  moderatedByUserId       String?               @map("moderated_by_user_id") @db.Uuid
+  moderatedAt             DateTime?             @map("moderated_at") @db.Timestamptz(6)
+  moderationNote          String?               @map("moderation_note") @db.VarChar(500)
+  exifStripped            Boolean               @default(false) @map("exif_stripped")
+  isCover                 Boolean               @default(false) @map("is_cover")
+  sortOrder               Int                   @default(0) @map("sort_order")
+  altText                 String?               @map("alt_text") @db.VarChar(250)
+  deletedAt               DateTime?             @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId         String?               @map("deleted_by_user_id") @db.Uuid
+  createdAt               DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property    Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  uploadedBy  User     @relation("MediaUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  moderatedBy User?    @relation("MediaModeratedBy", fields: [moderatedByUserId], references: [id], onDelete: Restrict)
+  deletedBy   User?    @relation("MediaDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, deletedAt, sortOrder])
+  @@index([processingStatus, moderationStatus])
+  @@index([promotionLeaseExpiresAt])
+  @@map("property_media")
+  @@schema("app")
+}
+
+model PropertyDocument {
+  id                 String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId         String                     @map("property_id") @db.Uuid
+  uploadedByUserId   String                     @map("uploaded_by_user_id") @db.Uuid
+  documentType       PropertyDocumentType       @map("document_type")
+  title              String                     @db.VarChar(150)
+  documentNumber     String?                    @map("document_number") @db.VarChar(100)
+  issuedDate         DateTime?                  @map("issued_date") @db.Date
+  issuingOffice      String?                    @map("issuing_office") @db.VarChar(150)
+  storageBucket      String                     @map("storage_bucket") @db.VarChar(100)
+  objectKey          String                     @unique @map("object_key") @db.VarChar(500)
+  mimeType           String                     @map("mime_type") @db.VarChar(100)
+  fileSizeBytes      Int                        @map("file_size_bytes")
+  sha256Hex          String?                    @map("sha256_hex") @db.VarChar(64)
+  verificationStatus DocumentVerificationStatus @default(PENDING) @map("verification_status")
+  verifiedByUserId   String?                    @map("verified_by_user_id") @db.Uuid
+  verifiedAt         DateTime?                  @map("verified_at") @db.Timestamptz(6)
+  verificationNote   String?                    @map("verification_note") @db.VarChar(500)
+  isArchived         Boolean                    @default(false) @map("is_archived")
+  archivedAt         DateTime?                  @map("archived_at") @db.Timestamptz(6)
+  archivedByUserId   String?                    @map("archived_by_user_id") @db.Uuid
+  createdAt          DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  uploadedBy User     @relation("DocumentUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  verifiedBy User?    @relation("DocumentVerifiedBy", fields: [verifiedByUserId], references: [id], onDelete: Restrict)
+  archivedBy User?    @relation("DocumentArchivedBy", fields: [archivedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, documentType, isArchived])
+  @@index([verificationStatus])
+  @@map("property_documents")
+  @@schema("app")
+}
+
+model PropertyReview {
+  id                     String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId             String          @map("property_id") @db.Uuid
+  cycleNumber            Int             @map("cycle_number")
+  previousReviewId       String?         @unique @map("previous_review_id") @db.Uuid
+  assignedReviewerUserId String?         @map("assigned_reviewer_user_id") @db.Uuid
+  decidedByUserId        String?         @map("decided_by_user_id") @db.Uuid
+  decision               ReviewDecision?
+  internalNotes          String?         @map("internal_notes") @db.Text
+  decisionReason         String?         @map("decision_reason") @db.Text
+  decidedAt              DateTime?       @map("decided_at") @db.Timestamptz(6)
+  closedAt               DateTime?       @map("closed_at") @db.Timestamptz(6)
+  closedReason           String?         @map("closed_reason") @db.VarChar(500)
+  createdAt              DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property            Property        @relation("PropertyReviews", fields: [propertyId], references: [id], onDelete: Restrict)
+  approvedForProperty Property?       @relation("PropertyApprovedReview")
+  previousReview      PropertyReview? @relation("ReviewCycleChain", fields: [previousReviewId], references: [id], onDelete: Restrict)
+  nextReview          PropertyReview? @relation("ReviewCycleChain")
+  assignedReviewer    User?           @relation("ReviewAssignedReviewer", fields: [assignedReviewerUserId], references: [id], onDelete: Restrict)
+  decidedBy           User?           @relation("ReviewDecidedBy", fields: [decidedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([propertyId, id])
+  @@unique([propertyId, cycleNumber])
+  @@index([assignedReviewerUserId, decision, closedAt])
+  @@map("property_reviews")
+  @@schema("app")
+}
+
+model PropertyStatusHistory {
+  id                    String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId            String                 @map("property_id") @db.Uuid
+  actorType             StatusHistoryActorType @map("actor_type")
+  changedByUserId       String?                @map("changed_by_user_id") @db.Uuid
+  systemActorCode       String?                @map("system_actor_code") @db.VarChar(80)
+  fromPublicationStatus PublicationStatus?     @map("from_publication_status")
+  toPublicationStatus   PublicationStatus      @map("to_publication_status")
+  fromTransactionStatus TransactionStatus?     @map("from_transaction_status")
+  toTransactionStatus   TransactionStatus      @map("to_transaction_status")
+  reasonCode            String                 @map("reason_code") @db.VarChar(80)
+  reasonDetail          String?                @map("reason_detail") @db.VarChar(500)
+  metadata              Json?
+  createdAt             DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  property  Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  changedBy User?    @relation("StatusHistoryChangedBy", fields: [changedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, createdAt])
+  @@index([changedByUserId, createdAt])
+  @@map("property_status_history")
+  @@schema("app")
+}
+
+model PropertyInquiry {
+  id                     String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inquiryCode            String        @unique @map("inquiry_code") @db.VarChar(32)
+  propertyId             String        @map("property_id") @db.Uuid
+  buyerUserId            String        @map("buyer_user_id") @db.Uuid
+  branchId               String        @map("branch_id") @db.Uuid
+  status                 InquiryStatus @default(NEW)
+  message                String        @db.Text
+  preferredVisitDate     DateTime?     @map("preferred_visit_date") @db.Date
+  preferredContactWindow String?       @map("preferred_contact_window") @db.VarChar(80)
+  internalNote           String?       @map("internal_note") @db.Text
+  closedReason           String?       @map("closed_reason") @db.VarChar(500)
+  closedAt               DateTime?     @map("closed_at") @db.Timestamptz(6)
+  closedByUserId         String?       @map("closed_by_user_id") @db.Uuid
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property          Property           @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  buyer             User               @relation("InquiryBuyer", fields: [buyerUserId], references: [id], onDelete: Restrict)
+  branch            Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  closedBy          User?              @relation("InquiryClosedBy", fields: [closedByUserId], references: [id], onDelete: Restrict)
+  brokerAssignments BrokerAssignment[]
+
+  @@index([propertyId, status, createdAt])
+  @@index([buyerUserId, createdAt])
+  @@index([branchId, status, createdAt])
+  @@map("property_inquiries")
+  @@schema("app")
+}
+
+model BrokerAssignment {
+  id                 String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId         String          @map("property_id") @db.Uuid
+  inquiryId          String?         @map("inquiry_id") @db.Uuid
+  branchId           String          @map("branch_id") @db.Uuid
+  assignedToUserId   String          @map("assigned_to_user_id") @db.Uuid
+  assignedByUserId   String          @map("assigned_by_user_id") @db.Uuid
+  scope              AssignmentScope
+  isActive           Boolean         @default(true) @map("is_active")
+  assignedAt         DateTime        @default(now()) @map("assigned_at") @db.Timestamptz(6)
+  assignmentNote     String?         @map("assignment_note") @db.VarChar(500)
+  unassignedAt       DateTime?       @map("unassigned_at") @db.Timestamptz(6)
+  unassignedByUserId String?         @map("unassigned_by_user_id") @db.Uuid
+  unassignReason     String?         @map("unassign_reason") @db.VarChar(255)
+
+  property     Property         @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  inquiry      PropertyInquiry? @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  branch       Branch           @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  assignedTo   User             @relation("BrokerAssignedTo", fields: [assignedToUserId], references: [id], onDelete: Restrict)
+  assignedBy   User             @relation("BrokerAssignedBy", fields: [assignedByUserId], references: [id], onDelete: Restrict)
+  unassignedBy User?            @relation("BrokerUnassignedBy", fields: [unassignedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, isActive])
+  @@index([assignedToUserId, isActive])
+  @@index([inquiryId, isActive])
+  @@map("broker_assignments")
+  @@schema("app")
+}
+
+model NotificationOutbox {
+  id                  String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  idempotencyKey      String                  @unique @map("idempotency_key") @db.VarChar(180)
+  propertyId          String                  @map("property_id") @db.Uuid
+  recipientUserId     String                  @map("recipient_user_id") @db.Uuid
+  eventType           PropertyOutboxEventType @map("event_type")
+  expiryCycleSeq      Int                     @map("expiry_cycle_seq")
+  payloadJson         Json                    @map("payload_json")
+  status              OutboxEventStatus       @default(PENDING)
+  queuedAt            DateTime                @default(now()) @map("queued_at") @db.Timestamptz(6)
+  processingStartedAt DateTime?               @map("processing_started_at") @db.Timestamptz(6)
+  processingToken     String?                 @map("processing_token") @db.Uuid
+  nextAttemptAt       DateTime?               @map("next_attempt_at") @db.Timestamptz(6)
+  deliveredAt         DateTime?               @map("delivered_at") @db.Timestamptz(6)
+  cancelledAt         DateTime?               @map("cancelled_at") @db.Timestamptz(6)
+  cancelledReason     String?                 @map("cancelled_reason") @db.VarChar(120)
+  failedAt            DateTime?               @map("failed_at") @db.Timestamptz(6)
+  attemptCount        Int                     @default(0) @map("attempt_count")
+  providerMessageId   String?                 @map("provider_message_id") @db.VarChar(180)
+  lastError           String?                 @map("last_error") @db.VarChar(500)
+  createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property      Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  recipientUser User     @relation("NotificationRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([status, processingStartedAt])
+  @@index([propertyId, eventType, expiryCycleSeq])
+  @@map("notification_outbox")
   @@schema("app")
 }
