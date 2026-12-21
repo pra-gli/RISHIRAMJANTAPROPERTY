@@ -5,13 +5,32 @@ import { type App } from 'supertest/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
+import { PrismaService } from '../src/database/prisma/prisma.service.js';
 import { GisService } from '../src/gis/gis.service.js';
 
-describe('Rishi Ram Janta Property API (e2e + PostgreSQL/PostGIS)', () => {
+const REQUIRED_E2E_DATABASE = 'rishi_property_mig_test' as const;
+
+function resolveExpectedE2EDatabase(): typeof REQUIRED_E2E_DATABASE {
+  const configured = process.env.E2E_EXPECTED_DATABASE?.trim();
+  if (
+    configured !== undefined &&
+    configured !== '' &&
+    configured !== REQUIRED_E2E_DATABASE
+  ) {
+    throw new Error(
+      `ABORTING E2E TEST: E2E_EXPECTED_DATABASE must be "${REQUIRED_E2E_DATABASE}", got "${configured}".`,
+    );
+  }
+  return REQUIRED_E2E_DATABASE;
+}
+
+describe('Rishi Ram Janta Property API (e2e + PostgreSQL/PostGIS on rishi_property_mig_test)', () => {
   let app: INestApplication<App>;
   let gisService: GisService;
 
   beforeAll(async () => {
+    const expectedDatabase = resolveExpectedE2EDatabase();
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -19,6 +38,15 @@ describe('Rishi Ram Janta Property API (e2e + PostgreSQL/PostGIS)', () => {
     app = moduleFixture.createNestApplication();
     configureApp(app);
     await app.init();
+
+    const prisma = app.get(PrismaService);
+    const dbMeta = await prisma.verifyDatabaseConnection();
+    if (dbMeta.database_name !== expectedDatabase) {
+      await app.close();
+      throw new Error(
+        `ABORTING E2E TEST: expected database "${expectedDatabase}", got "${dbMeta.database_name}".`,
+      );
+    }
 
     gisService = moduleFixture.get(GisService);
   });
@@ -47,9 +75,11 @@ describe('Rishi Ram Janta Property API (e2e + PostgreSQL/PostGIS)', () => {
       .get('/api/v1/health/database')
       .expect(200);
 
+    const expectedDatabase = resolveExpectedE2EDatabase();
     const body = response.body as Record<string, unknown>;
     expect(body.status).toBe('up');
-    expect(body.database).toBe('rishi_property');
+    expect(body.database).toBe(expectedDatabase);
+    expect(body.database).not.toBe('rishi_property');
     expect(String(body.postgresqlVersion)).toContain('PostgreSQL 17');
     expect(String(body.postgisVersion)).toContain('3.7');
     expect(typeof body.timestamp).toBe('string');

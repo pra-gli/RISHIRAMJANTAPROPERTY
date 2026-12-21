@@ -31,6 +31,11 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const request = context.switchToHttp().getRequest<RequestWithUser>();
+    await this.authenticateRequest(request);
+    return true;
+  }
+
+  async authenticateRequest(request: RequestWithUser): Promise<void> {
     const authHeader = request.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -106,7 +111,5 @@ export class JwtAuthGuard implements CanActivate {
       sessionId: session.id,
       userCategory: session.user.userCategory,
     };
-
-    return true;
   }
 }

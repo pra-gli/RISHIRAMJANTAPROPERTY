@@ -242,6 +242,20 @@ const PHASE3_ADMIN_PERMISSIONS = [
     description:
       'Approve public exact-pin disclosure when verified owner consent exists.',
   },
+  {
+    code: 'property:legal_hold:manage',
+    resource: 'property',
+    action: 'legal_hold:manage',
+    description:
+      'Apply, release, retry, or cancel legal holds and inspect deletion/reconciliation admin state within branch scope.',
+  },
+  {
+    code: 'property:document:read_raw_evidence',
+    resource: 'property',
+    action: 'document:read_raw_evidence',
+    description:
+      'Download original un-sanitized evidence documents from private evidence vault with mandatory audit logging.',
+  },
 ] as const;
 
 export const SYSTEM_PERMISSIONS = [
@@ -702,6 +716,17 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
       console.log('Bootstrapped initial SUPER_ADMIN account from environment.');
     }
   }
+
+  // 8. Ensure DeletionCircuitBreaker singleton row exists idempotently
+  await prisma.deletionCircuitBreaker.upsert({
+    where: { id: 1 },
+    update: {},
+    create: {
+      id: 1,
+      isTripped: false,
+      consecutiveFailures: 0,
+    },
+  });
 }
 
 async function main(): Promise<void> {

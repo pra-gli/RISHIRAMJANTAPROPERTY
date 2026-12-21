@@ -63,6 +63,8 @@ enum SecurityEventType {
   ACCOUNT_SUSPENDED
   PASSWORD_RESET_COMPLETED
   SESSION_REVOKED
+  LEGAL_HOLD_DRIFT_DETECTED
+  UNEXPECTED_OBJECT_VERSION
 
   @@schema("app")
 }
@@ -128,6 +130,12 @@ model User {
   brokerAssignmentsCreated   BrokerAssignment[]      @relation("BrokerAssignedBy")
   brokerAssignmentsEnded     BrokerAssignment[]      @relation("BrokerUnassignedBy")
   propertyNotifications      NotificationOutbox[]    @relation("NotificationRecipient")
+  uploadSessions             UploadSession[]         @relation("UploadSessionActor")
+  legalHoldsApplied          LegalHoldRecord[]       @relation("LegalHoldAppliedBy")
+  legalHoldsReleaseRequested LegalHoldRecord[]       @relation("LegalHoldReleaseRequestedBy")
+  legalHoldsReleased         LegalHoldRecord[]       @relation("LegalHoldReleasedBy")
+  legalHoldsCancelledRelease LegalHoldRecord[]       @relation("LegalHoldCancelledReleaseBy")
+  deletionBreakerCleared     DeletionCircuitBreaker[] @relation("DeletionBreakerClearedBy")
 
   @@index([status, userCategory])
   @@index([createdAt])
@@ -579,6 +587,131 @@ enum OutboxEventStatus {
   @@schema("app")
 }
 
+enum UploadTargetKind {
+  PROPERTY_MEDIA
+  PROPERTY_DOCUMENT
+
+  @@schema("app")
+}
+
+enum UploadSessionStatus {
+  PENDING_UPLOAD
+  PROCESSING_PROMOTION
+  COMPLETED
+  ABORTED
+  EXPIRED
+  FAILED
+
+  @@schema("app")
+}
+
+enum FileScanStatus {
+  PENDING
+  SCANNING
+  CLEAN
+  INFECTED
+  FAILED
+
+  @@schema("app")
+}
+
+enum LegalHoldScope {
+  PROPERTY
+  DOCUMENT
+
+  @@schema("app")
+}
+
+enum LegalHoldStatus {
+  ACTIVE
+  RELEASE_PENDING
+  RELEASE_FAILED
+  RELEASED
+
+  @@schema("app")
+}
+
+enum LegalHoldCoverageStatus {
+  ACTIVE
+  RELEASE_PENDING
+  RELEASE_FAILED
+  RELEASED
+
+  @@schema("app")
+}
+
+enum ProviderHoldDesiredMode {
+  ON
+  OFF
+
+  @@schema("app")
+}
+
+enum ProviderHoldActualMode {
+  NONE
+  LEGAL_HOLD_ON
+  UNVERIFIED_LOCK
+  UNKNOWN
+  NOT_APPLICABLE
+
+  @@schema("app")
+}
+
+enum ProviderHoldSyncStatus {
+  IDLE
+  IN_FLIGHT
+  SYNCED
+  UNKNOWN_OUTCOME
+  FAILED
+  NOT_APPLICABLE
+
+  @@schema("app")
+}
+
+enum ProviderHoldSyncCertainty {
+  CONFIRMED
+  UNVERIFIED
+  UNKNOWN
+
+  @@schema("app")
+}
+
+enum ObjectKeyStatus {
+  ACTIVE
+  DELETING
+  DELETED
+
+  @@schema("app")
+}
+
+enum ObjectVersionPurgeStatus {
+  RETAINED
+  PENDING_DELETE
+  DELETED
+
+  @@schema("app")
+}
+
+enum ObjectDeletionReason {
+  ORPHAN_STAGING
+  PROMOTION_STAGING_RETIRED
+  MEDIA_PURGE
+  DOCUMENT_PURGE
+  RECONCILIATION
+
+  @@schema("app")
+}
+
+enum ObjectDeletionJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  CANCELLED
+  FAILED
+
+  @@schema("app")
+}
+
 enum PropertyOutboxEventType {
   LISTING_EXPIRY_REMINDER_14D
   LISTING_EXPIRY_REMINDER_7D
@@ -659,6 +792,7 @@ model Property {
   featuredRank              Int?              @map("featured_rank")
   featuredUntil             DateTime?         @map("featured_until") @db.Timestamptz(6)
   hideExactPinPublicly      Boolean           @default(true) @map("hide_exact_pin_publicly")
+  legalHold                 Boolean           @default(false) @map("legal_hold")
   version                   Int               @default(1)
   deletedAt                 DateTime?         @map("deleted_at") @db.Timestamptz(6)
   deletedByUserId           String?           @map("deleted_by_user_id") @db.Uuid
@@ -686,6 +820,8 @@ model Property {
   inquiries         PropertyInquiry[]
   brokerAssignments BrokerAssignment[]
   outboxEvents      NotificationOutbox[]
+  uploadSessions    UploadSession[]
+  legalHolds        LegalHoldRecord[]
 
   @@index([ownerUserId, publicationStatus])
   @@index([branchId, publicationStatus])
@@ -737,11 +873,11 @@ model LandParcel {
   parcelLabel           String            @map("parcel_label") @db.VarChar(80)
   measurementSystem     MeasurementSystem @map("measurement_system")
   ropani                Int?
-  aana                  Int?
-  paisa                 Int?
+  aana                  Decimal?          @db.Decimal(6, 2)
+  paisa                 Decimal?          @db.Decimal(6, 2)
   daam                  Decimal?          @db.Decimal(6, 2)
   bigha                 Int?
-  kattha                Int?
+  kattha                Decimal?          @db.Decimal(6, 2)
   dhur                  Decimal?          @db.Decimal(6, 2)
   enteredAreaValue      Decimal?          @map("entered_area_value") @db.Decimal(18, 4)
   canonicalAreaSqMeters Decimal           @map("canonical_area_sq_meters") @db.Decimal(18, 6)
@@ -794,77 +930,110 @@ model PropertyAmenity {
 }
 
 model PropertyMedia {
-  id                      String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  propertyId              String                @map("property_id") @db.Uuid
-  uploadedByUserId        String                @map("uploaded_by_user_id") @db.Uuid
-  mediaType               PropertyMediaType     @default(IMAGE) @map("media_type")
-  stagingBucket           String                @map("staging_bucket") @db.VarChar(100)
-  stagingObjectKey        String                @unique @map("staging_object_key") @db.VarChar(500)
-  cleanBucket             String?               @map("clean_bucket") @db.VarChar(100)
-  cleanObjectKey          String?               @unique @map("clean_object_key") @db.VarChar(500)
-  pendingCleanObjectKey   String?               @unique @map("pending_clean_object_key") @db.VarChar(500)
-  promotionToken          String?               @map("promotion_token") @db.Uuid
-  promotionLeaseExpiresAt DateTime?             @map("promotion_lease_expires_at") @db.Timestamptz(6)
-  mimeType                String                @map("mime_type") @db.VarChar(100)
-  fileSizeBytes           Int                   @map("file_size_bytes")
-  widthPx                 Int?                  @map("width_px")
-  heightPx                Int?                  @map("height_px")
-  sha256Hex               String?               @map("sha256_hex") @db.VarChar(64)
-  processingStatus        MediaProcessingStatus @default(PENDING) @map("processing_status")
-  processingError         String?               @map("processing_error") @db.VarChar(255)
-  moderationStatus        MediaModerationStatus @default(PENDING) @map("moderation_status")
-  moderatedByUserId       String?               @map("moderated_by_user_id") @db.Uuid
-  moderatedAt             DateTime?             @map("moderated_at") @db.Timestamptz(6)
-  moderationNote          String?               @map("moderation_note") @db.VarChar(500)
-  exifStripped            Boolean               @default(false) @map("exif_stripped")
-  isCover                 Boolean               @default(false) @map("is_cover")
-  sortOrder               Int                   @default(0) @map("sort_order")
-  altText                 String?               @map("alt_text") @db.VarChar(250)
-  deletedAt               DateTime?             @map("deleted_at") @db.Timestamptz(6)
-  deletedByUserId         String?               @map("deleted_by_user_id") @db.Uuid
-  createdAt               DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt               DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                       String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId               String                @map("property_id") @db.Uuid
+  uploadedByUserId         String                @map("uploaded_by_user_id") @db.Uuid
+  uploadSessionId          String?               @unique @map("upload_session_id") @db.Uuid
+  mediaType                PropertyMediaType     @default(IMAGE) @map("media_type")
+  stagingBucket            String?               @map("staging_bucket") @db.VarChar(100)
+  stagingObjectKey         String?               @unique @map("staging_object_key") @db.VarChar(500)
+  stagingVersionId         String?               @map("staging_version_id") @db.VarChar(255)
+  sanitizedBucket          String?               @map("sanitized_bucket") @db.VarChar(100)
+  sanitizedObjectKey       String?               @unique @map("sanitized_object_key") @db.VarChar(500)
+  sanitizedVersionId       String?               @map("sanitized_version_id") @db.VarChar(255)
+  sanitizedSha256Hex       String?               @map("sanitized_sha256_hex") @db.VarChar(64)
+  cleanBucket              String?               @map("clean_bucket") @db.VarChar(100)
+  cleanObjectKey           String?               @unique @map("clean_object_key") @db.VarChar(500)
+  cleanVersionId           String?               @map("clean_version_id") @db.VarChar(255)
+  pendingCleanBucket       String?               @map("pending_clean_bucket") @db.VarChar(100)
+  pendingCleanObjectKey    String?               @unique @map("pending_clean_object_key") @db.VarChar(500)
+  promotionToken           String?               @map("promotion_token") @db.Uuid
+  promotionLeaseExpiresAt  DateTime?             @map("promotion_lease_expires_at") @db.Timestamptz(6)
+  mimeType                 String                @map("mime_type") @db.VarChar(100)
+  fileSizeBytes            Int                   @map("file_size_bytes")
+  widthPx                  Int?                  @map("width_px")
+  heightPx                 Int?                  @map("height_px")
+  sha256Hex                String?               @map("sha256_hex") @db.VarChar(64)
+  scanStatus               FileScanStatus        @default(PENDING) @map("scan_status")
+  scannedAt                DateTime?             @map("scanned_at") @db.Timestamptz(6)
+  processingStatus         MediaProcessingStatus @default(PENDING) @map("processing_status")
+  processingLeaseToken     String?               @map("processing_lease_token") @db.Uuid
+  processingLeaseExpiresAt DateTime?             @map("processing_lease_expires_at") @db.Timestamptz(6)
+  processingAttemptCount   Int                   @default(0) @map("processing_attempt_count")
+  processingError          String?               @map("processing_error") @db.VarChar(255)
+  processingProvenance     Json?                 @map("processing_provenance")
+  moderationStatus         MediaModerationStatus @default(PENDING) @map("moderation_status")
+  moderatedByUserId        String?               @map("moderated_by_user_id") @db.Uuid
+  moderatedAt              DateTime?             @map("moderated_at") @db.Timestamptz(6)
+  moderationNote           String?               @map("moderation_note") @db.VarChar(500)
+  exifStripped             Boolean               @default(false) @map("exif_stripped")
+  isCover                  Boolean               @default(false) @map("is_cover")
+  sortOrder                Int                   @default(0) @map("sort_order")
+  altText                  String?               @map("alt_text") @db.VarChar(250)
+  deletedAt                DateTime?             @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId          String?               @map("deleted_by_user_id") @db.Uuid
+  purgedAt                 DateTime?             @map("purged_at") @db.Timestamptz(6)
+  createdAt                DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  property    Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
-  uploadedBy  User     @relation("MediaUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
-  moderatedBy User?    @relation("MediaModeratedBy", fields: [moderatedByUserId], references: [id], onDelete: Restrict)
-  deletedBy   User?    @relation("MediaDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+  property      Property       @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  uploadedBy    User           @relation("MediaUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  moderatedBy   User?          @relation("MediaModeratedBy", fields: [moderatedByUserId], references: [id], onDelete: Restrict)
+  deletedBy     User?          @relation("MediaDeletedBy", fields: [deletedByUserId], references: [id], onDelete: Restrict)
+  uploadSession UploadSession? @relation(fields: [uploadSessionId], references: [id], onDelete: Restrict)
 
   @@index([propertyId, deletedAt, sortOrder])
   @@index([processingStatus, moderationStatus])
   @@index([promotionLeaseExpiresAt])
+  @@index([processingStatus, processingLeaseExpiresAt])
   @@map("property_media")
   @@schema("app")
 }
 
 model PropertyDocument {
-  id                 String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  propertyId         String                     @map("property_id") @db.Uuid
-  uploadedByUserId   String                     @map("uploaded_by_user_id") @db.Uuid
-  documentType       PropertyDocumentType       @map("document_type")
-  title              String                     @db.VarChar(150)
-  documentNumber     String?                    @map("document_number") @db.VarChar(100)
-  issuedDate         DateTime?                  @map("issued_date") @db.Date
-  issuingOffice      String?                    @map("issuing_office") @db.VarChar(150)
-  storageBucket      String                     @map("storage_bucket") @db.VarChar(100)
-  objectKey          String                     @unique @map("object_key") @db.VarChar(500)
-  mimeType           String                     @map("mime_type") @db.VarChar(100)
-  fileSizeBytes      Int                        @map("file_size_bytes")
-  sha256Hex          String?                    @map("sha256_hex") @db.VarChar(64)
-  verificationStatus DocumentVerificationStatus @default(PENDING) @map("verification_status")
-  verifiedByUserId   String?                    @map("verified_by_user_id") @db.Uuid
-  verifiedAt         DateTime?                  @map("verified_at") @db.Timestamptz(6)
-  verificationNote   String?                    @map("verification_note") @db.VarChar(500)
-  isArchived         Boolean                    @default(false) @map("is_archived")
-  archivedAt         DateTime?                  @map("archived_at") @db.Timestamptz(6)
-  archivedByUserId   String?                    @map("archived_by_user_id") @db.Uuid
-  createdAt          DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                          String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId                  String                     @map("property_id") @db.Uuid
+  uploadedByUserId            String                     @map("uploaded_by_user_id") @db.Uuid
+  uploadSessionId             String?                    @unique @map("upload_session_id") @db.Uuid
+  documentType                PropertyDocumentType       @map("document_type")
+  title                       String                     @db.VarChar(150)
+  documentNumber              String?                    @map("document_number") @db.VarChar(100)
+  issuedDate                  DateTime?                  @map("issued_date") @db.Date
+  issuingOffice               String?                    @map("issuing_office") @db.VarChar(150)
+  storageBucket               String?                    @map("storage_bucket") @db.VarChar(100)
+  objectKey                   String?                    @unique @map("object_key") @db.VarChar(500)
+  storageVersionId            String?                    @map("storage_version_id") @db.VarChar(255)
+  derivedSanitizedBucket      String?                    @map("derived_sanitized_bucket") @db.VarChar(100)
+  derivedSanitizedObjectKey   String?                    @unique @map("derived_sanitized_object_key") @db.VarChar(500)
+  derivedSanitizedVersionId   String?                    @map("derived_sanitized_version_id") @db.VarChar(255)
+  derivedSanitizedSha256Hex   String?                    @map("derived_sanitized_sha256_hex") @db.VarChar(64)
+  derivedSanitizedMimeType    String?                    @map("derived_sanitized_mime_type") @db.VarChar(100)
+  derivedSanitizedSizeBytes   Int?                       @map("derived_sanitized_size_bytes")
+  mimeType                    String                     @map("mime_type") @db.VarChar(100)
+  fileSizeBytes               Int                        @map("file_size_bytes")
+  pageCount                   Int?                       @map("page_count")
+  sha256Hex                   String?                    @map("sha256_hex") @db.VarChar(64)
+  scanStatus                  FileScanStatus             @default(PENDING) @map("scan_status")
+  scannedAt                   DateTime?                  @map("scanned_at") @db.Timestamptz(6)
+  cdrApplied                  Boolean                    @default(false) @map("cdr_applied")
+  cdrProvenance               Json?                      @map("cdr_provenance")
+  verificationStatus          DocumentVerificationStatus @default(PENDING) @map("verification_status")
+  verifiedByUserId            String?                    @map("verified_by_user_id") @db.Uuid
+  verifiedAt                  DateTime?                  @map("verified_at") @db.Timestamptz(6)
+  verificationNote            String?                    @map("verification_note") @db.VarChar(500)
+  isArchived                  Boolean                    @default(false) @map("is_archived")
+  archivedAt                  DateTime?                  @map("archived_at") @db.Timestamptz(6)
+  archivedByUserId            String?                    @map("archived_by_user_id") @db.Uuid
+  purgedAt                    DateTime?                  @map("purged_at") @db.Timestamptz(6)
+  createdAt                   DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  property   Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
-  uploadedBy User     @relation("DocumentUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
-  verifiedBy User?    @relation("DocumentVerifiedBy", fields: [verifiedByUserId], references: [id], onDelete: Restrict)
-  archivedBy User?    @relation("DocumentArchivedBy", fields: [archivedByUserId], references: [id], onDelete: Restrict)
+  property      Property          @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  uploadedBy    User              @relation("DocumentUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  verifiedBy    User?             @relation("DocumentVerifiedBy", fields: [verifiedByUserId], references: [id], onDelete: Restrict)
+  archivedBy    User?             @relation("DocumentArchivedBy", fields: [archivedByUserId], references: [id], onDelete: Restrict)
+  uploadSession UploadSession?    @relation(fields: [uploadSessionId], references: [id], onDelete: Restrict)
+  legalHolds    LegalHoldRecord[]
 
   @@index([propertyId, documentType, isArchived])
   @@index([verificationStatus])
@@ -881,6 +1050,9 @@ model PropertyReview {
   decidedByUserId        String?         @map("decided_by_user_id") @db.Uuid
   decision               ReviewDecision?
   internalNotes          String?         @map("internal_notes") @db.Text
+  // Sanitized owner-visible message; decisionReason remains internal-only.
+  // SQL-managed partial index uq_property_reviews_single_open enforces at most one open review per property.
+  ownerMessage           String?         @map("owner_message") @db.Text
   decisionReason         String?         @map("decision_reason") @db.Text
   decidedAt              DateTime?       @map("decided_at") @db.Timestamptz(6)
   closedAt               DateTime?       @map("closed_at") @db.Timestamptz(6)
@@ -1015,5 +1187,548 @@ model NotificationOutbox {
   @@index([status, processingStartedAt])
   @@index([propertyId, eventType, expiryCycleSeq])
   @@map("notification_outbox")
+  @@schema("app")
+}
+
+model UploadSession {
+  id                       String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId               String                @map("property_id") @db.Uuid
+  uploadedByUserId         String                @map("uploaded_by_user_id") @db.Uuid
+  targetKind               UploadTargetKind      @map("target_kind")
+  declaredMediaType        PropertyMediaType?    @map("declared_media_type")
+  declaredDocumentType     PropertyDocumentType? @map("declared_document_type")
+  declaredMimeType         String                @map("declared_mime_type") @db.VarChar(100)
+  declaredFileName         String                @map("declared_file_name") @db.VarChar(255)
+  declaredSizeBytes        Int                   @map("declared_size_bytes")
+  title                    String?               @db.VarChar(150)
+  documentNumber           String?               @map("document_number") @db.VarChar(100)
+  issuedDate               DateTime?             @map("issued_date") @db.Date
+  issuingOffice            String?               @map("issuing_office") @db.VarChar(150)
+  isCover                  Boolean               @default(false) @map("is_cover")
+  sortOrder                Int                   @default(0) @map("sort_order")
+  altText                  String?               @map("alt_text") @db.VarChar(250)
+  stagingBucket            String?               @map("staging_bucket") @db.VarChar(100)
+  stagingObjectKey         String?               @unique @map("staging_object_key") @db.VarChar(500)
+  stagingVersionId         String?               @map("staging_version_id") @db.VarChar(255)
+  expectedEtag             String?               @map("expected_etag") @db.VarChar(128)
+  observedSha256Hex        String?               @map("observed_sha256_hex") @db.VarChar(64)
+  multipartUploadId        String?               @map("multipart_upload_id") @db.VarChar(255)
+  presignedExpiresAt       DateTime              @map("presigned_expires_at") @db.Timestamptz(6)
+  capabilityUsableUntil    DateTime              @map("capability_usable_until") @db.Timestamptz(6)
+  status                   UploadSessionStatus   @default(PENDING_UPLOAD)
+  completionIdempotencyKey String?               @unique @map("completion_idempotency_key") @db.VarChar(128)
+  leaseToken               String?               @map("lease_token") @db.Uuid
+  leaseExpiresAt           DateTime?             @map("lease_expires_at") @db.Timestamptz(6)
+  attemptCount             Int                   @default(0) @map("attempt_count")
+  lastError                String?               @map("last_error") @db.VarChar(500)
+  completedAt              DateTime?             @map("completed_at") @db.Timestamptz(6)
+  abortedAt                DateTime?             @map("aborted_at") @db.Timestamptz(6)
+  failedAt                 DateTime?             @map("failed_at") @db.Timestamptz(6)
+  purgedAt                 DateTime?             @map("purged_at") @db.Timestamptz(6)
+  createdAt                DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property   Property          @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  uploadedBy User              @relation("UploadSessionActor", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  media      PropertyMedia?
+  document   PropertyDocument?
+
+  @@index([propertyId, status, createdAt])
+  @@index([status, presignedExpiresAt])
+  @@index([status, leaseExpiresAt])
+  @@index([capabilityUsableUntil, purgedAt])
+  @@map("upload_sessions")
+  @@schema("app")
+}
+
+model ObjectKeyRegistry {
+  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bucket                String          @db.VarChar(100)
+  objectKey             String          @map("object_key") @db.VarChar(500)
+  status                ObjectKeyStatus @default(ACTIVE)
+  activeRefCount        Int             @default(0) @map("active_ref_count")
+  writerSealed          Boolean         @default(false) @map("writer_sealed")
+  capabilityUsableUntil DateTime?       @map("capability_usable_until") @db.Timestamptz(6)
+  lastFullVersionEnumAt DateTime?       @map("last_full_version_enum_at") @db.Timestamptz(6)
+  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt             DateTime?       @map("deleted_at") @db.Timestamptz(6)
+
+  versions     ObjectVersionRegistry[]
+  deletionJobs ObjectDeletionJob[]
+
+  @@unique([bucket, objectKey])
+  @@index([status, activeRefCount])
+  @@index([capabilityUsableUntil])
+  @@map("object_keys")
+  @@schema("app")
+}
+
+model ObjectVersionRegistry {
+  id                  String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  objectKeyId         String                    @map("object_key_id") @db.Uuid
+  bucket              String                    @db.VarChar(100)
+  objectKey           String                    @map("object_key") @db.VarChar(500)
+  versionId           String                    @map("version_id") @db.VarChar(255)
+  isDeleteMarker      Boolean                   @default(false) @map("is_delete_marker")
+  purgeStatus         ObjectVersionPurgeStatus  @default(RETAINED) @map("purge_status")
+  desiredHoldMode     ProviderHoldDesiredMode   @default(OFF) @map("desired_hold_mode")
+  actualProviderMode  ProviderHoldActualMode    @default(NONE) @map("actual_provider_mode")
+  syncStatus          ProviderHoldSyncStatus    @default(IDLE) @map("sync_status")
+  syncCertainty       ProviderHoldSyncCertainty @default(CONFIRMED) @map("sync_certainty")
+  hasAmbiguousPriorOff Boolean                  @default(false) @map("has_ambiguous_prior_off")
+  holdGeneration      BigInt                    @default(1) @map("hold_generation")
+  syncLeaseOwner      String?                   @map("sync_lease_owner") @db.VarChar(120)
+  syncLeaseToken      String?                   @map("sync_lease_token") @db.Uuid
+  syncLeaseExpiresAt  DateTime?                 @map("sync_lease_expires_at") @db.Timestamptz(6)
+  inflightOp          ProviderHoldDesiredMode?  @map("inflight_op")
+  inflightStartedAt   DateTime?                 @map("inflight_started_at") @db.Timestamptz(6)
+  syncAttemptCount    Int                       @default(0) @map("sync_attempt_count")
+  nextSyncAttemptAt   DateTime?                 @map("next_sync_attempt_at") @db.Timestamptz(6)
+  lastSyncError       String?                   @map("last_sync_error") @db.VarChar(500)
+  lastVerifiedAt      DateTime?                 @map("last_verified_at") @db.Timestamptz(6)
+  deletedAt           DateTime?                 @map("deleted_at") @db.Timestamptz(6)
+  createdAt           DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  objectKeyEntry    ObjectKeyRegistry   @relation(fields: [objectKeyId], references: [id], onDelete: Restrict)
+  legalHoldCoverages LegalHoldCoverage[]
+
+  @@unique([bucket, objectKey, versionId])
+  @@index([objectKeyId, purgeStatus])
+  @@index([syncStatus, syncLeaseExpiresAt])
+  @@index([desiredHoldMode, actualProviderMode, nextSyncAttemptAt])
+  @@map("object_versions")
+  @@schema("app")
+}
+
+model LegalHoldRecord {
+  id                        String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId                String          @map("property_id") @db.Uuid
+  propertyDocumentId        String?         @map("property_document_id") @db.Uuid
+  scope                     LegalHoldScope
+  status                    LegalHoldStatus @default(ACTIVE)
+  reason                    String          @db.VarChar(500)
+  idempotencyKey            String?         @unique @map("idempotency_key") @db.VarChar(128)
+  appliedByUserId           String          @map("applied_by_user_id") @db.Uuid
+  appliedAt                 DateTime        @default(now()) @map("applied_at") @db.Timestamptz(6)
+  releaseRequestedByUserId  String?         @map("release_requested_by_user_id") @db.Uuid
+  releaseRequestedAt        DateTime?       @map("release_requested_at") @db.Timestamptz(6)
+  releaseReason             String?         @map("release_reason") @db.VarChar(500)
+  releasedByUserId          String?         @map("released_by_user_id") @db.Uuid
+  releasedAt                DateTime?       @map("released_at") @db.Timestamptz(6)
+  cancelledReleaseByUserId  String?         @map("cancelled_release_by_user_id") @db.Uuid
+  cancelledReleaseAt        DateTime?       @map("cancelled_release_at") @db.Timestamptz(6)
+  createdAt                 DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  property           Property            @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  propertyDocument   PropertyDocument?   @relation(fields: [propertyDocumentId], references: [id], onDelete: Restrict)
+  appliedBy          User                @relation("LegalHoldAppliedBy", fields: [appliedByUserId], references: [id], onDelete: Restrict)
+  releaseRequestedBy User?               @relation("LegalHoldReleaseRequestedBy", fields: [releaseRequestedByUserId], references: [id], onDelete: Restrict)
+  releasedBy         User?               @relation("LegalHoldReleasedBy", fields: [releasedByUserId], references: [id], onDelete: Restrict)
+  cancelledReleaseBy User?               @relation("LegalHoldCancelledReleaseBy", fields: [cancelledReleaseByUserId], references: [id], onDelete: Restrict)
+  coverages          LegalHoldCoverage[]
+
+  @@index([propertyId, status])
+  @@index([propertyDocumentId, status])
+  @@map("legal_holds")
+  @@schema("app")
+}
+
+model LegalHoldCoverage {
+  id                  String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  legalHoldId         String                  @map("legal_hold_id") @db.Uuid
+  objectVersionId     String                  @map("object_version_id") @db.Uuid
+  coverageStatus      LegalHoldCoverageStatus @default(ACTIVE) @map("coverage_status")
+  desiredProviderMode ProviderHoldDesiredMode @default(ON) @map("desired_provider_mode")
+  supersededByHoldId  String?                 @map("superseded_by_hold_id") @db.Uuid
+  syncAttemptCount    Int                     @default(0) @map("sync_attempt_count")
+  nextSyncAttemptAt   DateTime?               @map("next_sync_attempt_at") @db.Timestamptz(6)
+  lastSyncError       String?                 @map("last_sync_error") @db.VarChar(500)
+  releasedAt          DateTime?               @map("released_at") @db.Timestamptz(6)
+  createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  legalHold     LegalHoldRecord       @relation(fields: [legalHoldId], references: [id], onDelete: Restrict)
+  objectVersion ObjectVersionRegistry @relation(fields: [objectVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([legalHoldId, objectVersionId])
+  @@index([objectVersionId, coverageStatus])
+  @@index([coverageStatus, nextSyncAttemptAt])
+  @@map("legal_hold_coverages")
+  @@schema("app")
+}
+
+model DeletionCircuitBreaker {
+  id                  Int       @id @default(1)
+  isTripped           Boolean   @default(false) @map("is_tripped")
+  tripReason          String?   @map("trip_reason") @db.VarChar(500)
+  trippedAt           DateTime? @map("tripped_at") @db.Timestamptz(6)
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  clearedByUserId     String?   @map("cleared_by_user_id") @db.Uuid
+  clearedAt           DateTime? @map("cleared_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  clearedBy User? @relation("DeletionBreakerClearedBy", fields: [clearedByUserId], references: [id], onDelete: Restrict)
+
+  @@map("deletion_circuit_breaker")
+  @@schema("app")
+}
+
+model ObjectDeletionJob {
+  id              String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  objectKeyId     String                  @map("object_key_id") @db.Uuid
+  bucket          String                  @db.VarChar(100)
+  objectKey       String                  @map("object_key") @db.VarChar(500)
+  reason          ObjectDeletionReason
+  status          ObjectDeletionJobStatus @default(PENDING)
+  leaseToken      String?                 @map("lease_token") @db.Uuid
+  leaseExpiresAt  DateTime?               @map("lease_expires_at") @db.Timestamptz(6)
+  attemptCount    Int                     @default(0) @map("attempt_count")
+  maxAttempts     Int                     @default(8) @map("max_attempts")
+  nextAttemptAt   DateTime?               @map("next_attempt_at") @db.Timestamptz(6)
+  lastError       String?                 @map("last_error") @db.VarChar(500)
+  cancelledReason String?                 @map("cancelled_reason") @db.VarChar(200)
+  cancelledAt     DateTime?               @map("cancelled_at") @db.Timestamptz(6)
+  completedAt     DateTime?               @map("completed_at") @db.Timestamptz(6)
+  failedAt        DateTime?               @map("failed_at") @db.Timestamptz(6)
+  createdAt       DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  objectKeyEntry ObjectKeyRegistry @relation(fields: [objectKeyId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([status, leaseExpiresAt])
+  @@index([objectKeyId, status])
+  @@map("object_deletion_jobs")
+  @@schema("app")
+}
+
+
+// =============================================================================
+// Phase 3, Stage 3.7: Deal, Offer, Booking, Site Visit, Due Diligence,
+// Ownership Transfer Coordination & Commission Management
+// =============================================================================
+
+enum DealCaseStatus {
+  INITIATED
+  OFFER_PENDING
+  NEGOTIATION
+  BOOKING_PENDING
+  BOOKED
+  DUE_DILIGENCE
+  CLOSING_PENDING
+  CLOSED
+  CANCELLED
+  DISPUTED
+
+  @@schema("app")
+}
+
+enum OfferStatus {
+  SUBMITTED
+  COUNTERED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+
+  @@schema("app")
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  PAYMENT_CLAIMED
+  PARTIALLY_VERIFIED
+  CONFIRMED
+  CANCELLED
+  REFUND_PENDING
+  REFUNDED
+
+  @@schema("app")
+}
+
+enum SiteVisitStatus {
+  REQUESTED
+  PROPOSED
+  CONFIRMED
+  RESCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+
+  @@schema("app")
+}
+
+enum DueDiligenceItemStatus {
+  PENDING
+  IN_PROGRESS
+  VERIFIED
+  REJECTED
+  WAIVED
+
+  @@schema("app")
+}
+
+enum OwnershipTransferStage {
+  NOT_STARTED
+  DOCS_PREPARED
+  OFFICE_COORDINATION
+  SUBMITTED_TO_OFFICE
+  GOVT_PROCESSING_PENDING
+  EXTERNALLY_CONFIRMED
+  CANCELLED
+
+  @@schema("app")
+}
+
+enum CommissionRuleType {
+  FIXED_NPR
+  PERCENTAGE
+
+  @@schema("app")
+}
+
+enum CommissionStatus {
+  ESTIMATED
+  APPROVED
+  PAYABLE
+  PARTIALLY_SETTLED
+  FULLY_SETTLED
+  ADJUSTED
+  CANCELLED
+
+  @@schema("app")
+}
+
+model DealCase {
+  id                   String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dealCode             String         @unique @map("deal_code") @db.VarChar(32)
+  propertyId           String         @map("property_id") @db.Uuid
+  buyerUserId          String         @map("buyer_user_id") @db.Uuid
+  sellerUserId         String         @map("seller_user_id") @db.Uuid
+  branchId             String         @map("branch_id") @db.Uuid
+  inquiryId            String?        @map("inquiry_id") @db.Uuid
+  assignedBrokerUserId String?        @map("assigned_broker_user_id") @db.Uuid
+  status               DealCaseStatus @default(INITIATED)
+  agreedPriceNpr       Decimal?       @map("agreed_price_npr") @db.Decimal(16, 2)
+  currency             String         @default("NPR") @db.VarChar(3)
+  idempotencyKey       String?        @unique @map("idempotency_key") @db.VarChar(120)
+  version              Int            @default(1)
+  closedAt             DateTime?      @map("closed_at") @db.Timestamptz(6)
+  closedByUserId       String?        @map("closed_by_user_id") @db.Uuid
+  cancelledAt          DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  cancelledByUserId    String?        @map("cancelled_by_user_id") @db.Uuid
+  cancelReason         String?        @map("cancel_reason") @db.VarChar(500)
+  disputeReason        String?        @map("dispute_reason") @db.VarChar(500)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  offers               PropertyOffer[]
+  negotiationLogs      OfferNegotiationLog[]
+  bookings             PropertyBooking[]
+  siteVisits           SiteVisit[]
+  dueDiligenceItems    DueDiligenceItem[]
+  transferCoordination OwnershipTransferCoordination?
+  commissions          CommissionRecord[]
+
+  @@index([propertyId, status])
+  @@index([buyerUserId, status])
+  @@index([branchId, status])
+  @@map("deal_cases")
+  @@schema("app")
+}
+
+model PropertyOffer {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  offerCode         String      @unique @map("offer_code") @db.VarChar(32)
+  dealCaseId        String      @map("deal_case_id") @db.Uuid
+  propertyId        String      @map("property_id") @db.Uuid
+  buyerUserId       String      @map("buyer_user_id") @db.Uuid
+  sellerUserId      String      @map("seller_user_id") @db.Uuid
+  parentOfferId     String?     @map("parent_offer_id") @db.Uuid
+  submittedByUserId String      @map("submitted_by_user_id") @db.Uuid
+  amountNpr         Decimal     @map("amount_npr") @db.Decimal(16, 2)
+  currency          String      @default("NPR") @db.VarChar(3)
+  proposedTerms     String      @map("proposed_terms") @db.Text
+  validUntil        DateTime    @map("valid_until") @db.Timestamptz(6)
+  status            OfferStatus @default(SUBMITTED)
+  decisionReason    String?     @map("decision_reason") @db.VarChar(500)
+  decidedByUserId   String?     @map("decided_by_user_id") @db.Uuid
+  decidedAt         DateTime?   @map("decided_at") @db.Timestamptz(6)
+  idempotencyKey    String?     @unique @map("idempotency_key") @db.VarChar(120)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase        DealCase              @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+  negotiationLogs OfferNegotiationLog[]
+
+  @@index([dealCaseId, status, createdAt])
+  @@index([propertyId, status])
+  @@map("property_offers")
+  @@schema("app")
+}
+
+model OfferNegotiationLog {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dealCaseId     String   @map("deal_case_id") @db.Uuid
+  offerId        String   @map("offer_id") @db.Uuid
+  actorUserId    String   @map("actor_user_id") @db.Uuid
+  action         String   @db.VarChar(60)
+  amountNpr      Decimal  @map("amount_npr") @db.Decimal(16, 2)
+  termsSnapshot  String   @map("terms_snapshot") @db.Text
+  note           String?  @db.Text
+  isInternalOnly Boolean  @default(false) @map("is_internal_only")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  dealCase DealCase      @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+  offer    PropertyOffer @relation(fields: [offerId], references: [id], onDelete: Restrict)
+
+  @@index([dealCaseId, createdAt])
+  @@map("offer_negotiation_logs")
+  @@schema("app")
+}
+
+model PropertyBooking {
+  id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingCode          String        @unique @map("booking_code") @db.VarChar(32)
+  dealCaseId           String        @map("deal_case_id") @db.Uuid
+  propertyId           String        @map("property_id") @db.Uuid
+  acceptedOfferId      String        @map("accepted_offer_id") @db.Uuid
+  buyerUserId          String        @map("buyer_user_id") @db.Uuid
+  branchId             String        @map("branch_id") @db.Uuid
+  status               BookingStatus @default(PENDING_PAYMENT)
+  expectedAmountNpr    Decimal       @map("expected_amount_npr") @db.Decimal(16, 2)
+  claimedPaidAmountNpr Decimal       @default(0) @map("claimed_paid_amount_npr") @db.Decimal(16, 2)
+  verifiedPaidAmountNpr Decimal      @default(0) @map("verified_paid_amount_npr") @db.Decimal(16, 2)
+  refundedAmountNpr    Decimal       @default(0) @map("refunded_amount_npr") @db.Decimal(16, 2)
+  dueDate              DateTime      @map("due_date") @db.Timestamptz(6)
+  evidenceDocumentId   String?       @map("evidence_document_id") @db.Uuid
+  paymentClaimNote     String?       @map("payment_claim_note") @db.VarChar(500)
+  verifiedByUserId     String?       @map("verified_by_user_id") @db.Uuid
+  verifiedAt           DateTime?     @map("verified_at") @db.Timestamptz(6)
+  cancelledByUserId    String?       @map("cancelled_by_user_id") @db.Uuid
+  cancelledAt          DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason         String?       @map("cancel_reason") @db.VarChar(500)
+  idempotencyKey       String?       @unique @map("idempotency_key") @db.VarChar(120)
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase DealCase @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+
+  @@index([dealCaseId, status])
+  @@index([propertyId, status])
+  @@map("property_bookings")
+  @@schema("app")
+}
+
+model SiteVisit {
+  id                   String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  visitCode            String          @unique @map("visit_code") @db.VarChar(32)
+  propertyId           String          @map("property_id") @db.Uuid
+  dealCaseId           String?         @map("deal_case_id") @db.Uuid
+  inquiryId            String?         @map("inquiry_id") @db.Uuid
+  buyerUserId          String          @map("buyer_user_id") @db.Uuid
+  branchId             String          @map("branch_id") @db.Uuid
+  assignedBrokerUserId String?         @map("assigned_broker_user_id") @db.Uuid
+  status               SiteVisitStatus @default(REQUESTED)
+  scheduledAt          DateTime        @map("scheduled_at") @db.Timestamptz(6)
+  timezone             String          @default("Asia/Kathmandu") @db.VarChar(40)
+  participantsNote     String?         @map("participants_note") @db.VarChar(500)
+  outcomeNote          String?         @map("outcome_note") @db.Text
+  followUpNote         String?         @map("follow_up_note") @db.VarChar(500)
+  cancelReason         String?         @map("cancel_reason") @db.VarChar(500)
+  createdByUserId      String          @map("created_by_user_id") @db.Uuid
+  updatedByUserId      String?         @map("updated_by_user_id") @db.Uuid
+  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase DealCase? @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, scheduledAt])
+  @@index([buyerUserId, scheduledAt])
+  @@index([branchId, status])
+  @@map("site_visits")
+  @@schema("app")
+}
+
+model DueDiligenceItem {
+  id                 String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dealCaseId         String                 @map("deal_case_id") @db.Uuid
+  propertyId         String                 @map("property_id") @db.Uuid
+  itemCode           String                 @map("item_code") @db.VarChar(60)
+  title              String                 @db.VarChar(150)
+  isRequired         Boolean                @default(true) @map("is_required")
+  status             DueDiligenceItemStatus @default(PENDING)
+  evidenceDocumentId String?                @map("evidence_document_id") @db.Uuid
+  verifiedByUserId   String?                @map("verified_by_user_id") @db.Uuid
+  verifiedAt         DateTime?              @map("verified_at") @db.Timestamptz(6)
+  verificationNote   String?                @map("verification_note") @db.VarChar(500)
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase DealCase @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+
+  @@unique([dealCaseId, itemCode])
+  @@index([dealCaseId, status])
+  @@map("due_diligence_items")
+  @@schema("app")
+}
+
+model OwnershipTransferCoordination {
+  id                         String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dealCaseId                 String                 @unique @map("deal_case_id") @db.Uuid
+  propertyId                 String                 @map("property_id") @db.Uuid
+  branchId                   String                 @map("branch_id") @db.Uuid
+  stage                      OwnershipTransferStage @default(NOT_STARTED)
+  officeName                 String?                @map("office_name") @db.VarChar(150)
+  submissionReference        String?                @map("submission_reference") @db.VarChar(120)
+  externalConfirmationSource String?                @map("external_confirmation_source") @db.VarChar(200)
+  evidenceDocumentId         String?                @map("evidence_document_id") @db.Uuid
+  outstandingRequirements    String?                @map("outstanding_requirements") @db.VarChar(500)
+  updatedByUserId            String?                @map("updated_by_user_id") @db.Uuid
+  externallyConfirmedAt      DateTime?              @map("externally_confirmed_at") @db.Timestamptz(6)
+  createdAt                  DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase DealCase @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+
+  @@index([propertyId, stage])
+  @@map("ownership_transfer_coordinations")
+  @@schema("app")
+}
+
+model CommissionRecord {
+  id                         String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  commissionCode             String             @unique @map("commission_code") @db.VarChar(32)
+  dealCaseId                 String             @map("deal_case_id") @db.Uuid
+  propertyId                 String             @map("property_id") @db.Uuid
+  branchId                   String             @map("branch_id") @db.Uuid
+  ruleType                   CommissionRuleType @map("rule_type")
+  agreedTransactionAmountNpr Decimal            @map("agreed_transaction_amount_npr") @db.Decimal(16, 2)
+  ratePercent                Decimal?           @map("rate_percent") @db.Decimal(5, 2)
+  fixedAmountNpr             Decimal?           @map("fixed_amount_npr") @db.Decimal(16, 2)
+  calculatedAmountNpr        Decimal            @map("calculated_amount_npr") @db.Decimal(16, 2)
+  settledAmountNpr           Decimal            @default(0) @map("settled_amount_npr") @db.Decimal(16, 2)
+  currency                   String             @default("NPR") @db.VarChar(3)
+  responsibleParty           String             @map("responsible_party") @db.VarChar(80)
+  payableParty               String             @map("payable_party") @db.VarChar(80)
+  agreementReference         String             @map("agreement_reference") @db.VarChar(200)
+  status                     CommissionStatus   @default(ESTIMATED)
+  isFinalized                Boolean            @default(false) @map("is_finalized")
+  finalizedAt                DateTime?          @map("finalized_at") @db.Timestamptz(6)
+  finalizedByUserId          String?            @map("finalized_by_user_id") @db.Uuid
+  calculatedByUserId         String             @map("calculated_by_user_id") @db.Uuid
+  settlementEvidenceNote     String?            @map("settlement_evidence_note") @db.VarChar(500)
+  adjustmentReason           String?            @map("adjustment_reason") @db.VarChar(500)
+  createdAt                  DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  dealCase DealCase @relation(fields: [dealCaseId], references: [id], onDelete: Restrict)
+
+  @@index([dealCaseId, status])
+  @@index([branchId, status])
+  @@map("commission_records")
   @@schema("app")
 }

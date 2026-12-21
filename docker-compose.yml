@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgis/postgis:17-3.7
+    image: postgis/postgis:17-3.7@sha256:09c7e577b69120e6895815344fde4ab2dbf985e499175354c36806dd36a26d28
     container_name: rrjp-postgres
     restart: unless-stopped
     environment:
@@ -19,6 +19,73 @@ services:
       retries: 5
       start_period: 30s
 
+  minio:
+    image: rrjp-minio:RELEASE.2026-12-14T00-10-59Z
+    build:
+      context: ./infrastructure/minio
+      dockerfile: Dockerfile.minio
+    container_name: rrjp-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rrjp_minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  minio-init:
+    image: rrjp-minio-init:pin-20261214
+    build:
+      context: ./infrastructure/minio
+      dockerfile: Dockerfile.init
+    container_name: rrjp-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set in .env}
+      S3_UPLOAD_ACCESS_KEY: ${S3_UPLOAD_ACCESS_KEY:?S3_UPLOAD_ACCESS_KEY must be set in .env}
+      S3_UPLOAD_SECRET_KEY: ${S3_UPLOAD_SECRET_KEY:?S3_UPLOAD_SECRET_KEY must be set in .env}
+      S3_RUNTIME_ACCESS_KEY: ${S3_RUNTIME_ACCESS_KEY:?S3_RUNTIME_ACCESS_KEY must be set in .env}
+      S3_RUNTIME_SECRET_KEY: ${S3_RUNTIME_SECRET_KEY:?S3_RUNTIME_SECRET_KEY must be set in .env}
+      S3_PROCESSOR_ACCESS_KEY: ${S3_PROCESSOR_ACCESS_KEY:?S3_PROCESSOR_ACCESS_KEY must be set in .env}
+      S3_PROCESSOR_SECRET_KEY: ${S3_PROCESSOR_SECRET_KEY:?S3_PROCESSOR_SECRET_KEY must be set in .env}
+      S3_LEGAL_HOLD_ACCESS_KEY: ${S3_LEGAL_HOLD_ACCESS_KEY:?S3_LEGAL_HOLD_ACCESS_KEY must be set in .env}
+      S3_LEGAL_HOLD_SECRET_KEY: ${S3_LEGAL_HOLD_SECRET_KEY:?S3_LEGAL_HOLD_SECRET_KEY must be set in .env}
+      S3_DELETION_ACCESS_KEY: ${S3_DELETION_ACCESS_KEY:?S3_DELETION_ACCESS_KEY must be set in .env}
+      S3_DELETION_SECRET_KEY: ${S3_DELETION_SECRET_KEY:?S3_DELETION_SECRET_KEY must be set in .env}
+
+  clamav:
+    image: clamav/clamav:1.4@sha256:e52e6f2993b54546561fc1f574e5ceba98c05f1b09fc74471f54297cabb3f89b
+    container_name: rrjp-clamav
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - rrjp_clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
 volumes:
   rrjp_postgres_data:
     name: rrjp_postgres_data
+  rrjp_minio_data:
+    name: rrjp_minio_data
+  rrjp_clamav_data:
+    name: rrjp_clamav_data

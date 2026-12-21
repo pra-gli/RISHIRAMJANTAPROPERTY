@@ -80,3 +80,64 @@ npx prisma generate
 npx prisma migrate deploy
 npm run prisma:seed
 ```
+
+---
+
+## 6. Phase 3 Stage 3.4 Additions — Media, Document CDR, Legal Hold, Versioning & Purge Infrastructure
+
+Implemented in `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/20261220190000_stage34_media_docs_legal_hold/migration.sql`, and `apps/api/prisma/migrations/20261220210000_stage34_runtime_lock_helpers/migration.sql` (verified on disposable databases `rishi_property_mig_test` and `rishi_property_stage34_replay_test`; not yet applied to production `rishi_property`).
+
+### 6.1 Additional Tables (7), Extended Columns & Enums
+
+- **`app.upload_sessions` (`UploadSession`):** Tracks staging presigned single-part PUT and multipart uploads (`UploadTargetKind`: `PROPERTY_MEDIA` / `PROPERTY_DOCUMENT`, `UploadSessionStatus`: `PENDING`, `COMPLETED`, `ABORTED`, `EXPIRED`, `PURGED`, multipart upload ID & SHA-256 verification state).
+- **`app.object_keys` (`ObjectKeyRegistry`):** Transaction-serialized `(bucket, object_key)` registry enforcing reference counting (`active_ref_count >= 0`), `writer_sealed` & `capability_usable_until` staging protection, and `ACTIVE -> DELETING -> DELETED` lifecycle via `BEFORE`/`AFTER` statement triggers on `upload_sessions`, `property_media`, and `property_documents`.
+- **`app.object_versions` (`ObjectVersionRegistry`):** Durable provider object version registry tracking `(bucket, object_key, version_id)`, `is_delete_marker`, `ObjectVersionPurgeStatus` (`RETAINED`, `DELETING`, `DELETED`), `desired_hold_mode`, `actual_provider_mode` (`NONE`, `ON`, `OFF`, `UNVERIFIED_LOCK`), `sync_status` (`IDLE`, `SYNCING`, `SYNCED`, `FAILED`, `UNKNOWN_OUTCOME`), `hold_generation`, `has_ambiguous_prior_off`, and sync lease recovery.
+- **`app.legal_holds` (`LegalHoldRecord`) & `app.legal_hold_coverages` (`LegalHoldCoverage`):** Multi-hold (`PROPERTY` and `DOCUMENT`) protection supporting overlapping holds (`ACTIVE`, `RELEASE_PENDING`, `RELEASE_FAILED`, `RELEASED`, `RELEASE_CANCELLED`), fail-closed idempotent release state machine, and coverage-level sync serialization.
+- **`app.object_deletion_jobs` (`ObjectDeletionJob`) & `app.deletion_circuit_breaker` (`DeletionCircuitBreaker`):** Queued key/version purge queue (`ORPHAN_STAGING`, `PROMOTION_STAGING_RETIRED`, `MEDIA_PURGE`, `DOCUMENT_PURGE`, `RECONCILIATION_ORPHAN`) with partial unique index `uq_object_deletion_jobs_active_key`, retry leases, and circuit-breaker kill switch (`id = 1`).
+- **Model Extensions:** `Property.legalHold`, `PropertyMedia` scan/processing lease/thumbnail/versioning fields (`scanStatus`, `processingToken`, `processingLeaseExpiresAt`, `pendingCleanBucket`, `pendingCleanObjectKey`, `cleanBucket`, `cleanObjectKey`, `cleanObjectVersionId`, `thumbBucket`, `thumbObjectKey`, `thumbObjectVersionId`), and `PropertyDocument` confidential evidence/sanitized delivery fields (`storageVersionId`, `cdrApplied`, `derivedSanitizedBucket`, `derivedSanitizedObjectKey`, `derivedSanitizedVersionId`, `purgedAt`, `purgedByUserId`, `purgeReason`, `archiveReason`).
+- **Added Security Events & Permissions:** Added `SecurityEventType` values (`MALWARE_UPLOAD_DETECTED`, `MEDIA_PROCESSING_FAILED`, `DOCUMENT_DOWNLOAD_AUTHORIZED`, `DOCUMENT_RAW_EVIDENCE_ACCESSED`, `LEGAL_HOLD_APPLIED`, `LEGAL_HOLD_RELEASED`, `LEGAL_HOLD_DRIFT_DETECTED`, `OBJECT_DELETION_CIRCUIT_TRIPPED`) and seeded RBAC permissions `property:legal_hold:manage` and `property:document:read_raw_evidence` for `ADMIN` and `SUPER_ADMIN`.
+
+### 6.2 Canonical Lock Order & PostgreSQL Least-Privilege Role Separation
+
+All transactional paths and exclusive reconciliation strictly respect:
+
+`1A properties -> 2 legal_holds/legal_hold_coverages -> 3 upload_sessions -> 4 property_media -> 5 property_documents -> 6A object_keys -> 6B object_versions -> 7A deletion_circuit_breaker -> 7B object_deletion_jobs -> 8 audit/security/outbox`
+
+- **`rrjp_migrator`:** Owns schema `app`, its tables, sequences, enum types, functions, and `public._prisma_migrations` (`MIGRATOR_DATABASE_URL`, enforced in `infrastructure/database/scripts/apply-runtime-privileges.sql`).
+- **`rrjp_runtime`:** Application runtime role (`RUNTIME_DATABASE_URL` / `DATABASE_URL`). Direct `INSERT/UPDATE/DELETE` on `app.object_keys` & `app.object_versions` and `UPDATE/DELETE` on `app.audit_logs`, `app.security_events`, & `app.property_status_history` are revoked. Registry writes, row locking (`stage34_lock_object_key*`, `stage34_lock_object_versions*`), table locking (`stage34_lock_registry_tables_exclusive`), hold intent recomputation, sync claim/completion, and deletion finalization run exclusively via `SECURITY DEFINER` PostgreSQL functions with pinned `SET search_path = app, pg_catalog`.
+
+### 6.3 Local Infrastructure (`MinIO` + `ClamAV`) & Key Operational Boundaries
+
+- **Pinned Containers (`docker-compose.yml`, `infrastructure/minio/Dockerfile.*`):**
+  - PostgreSQL + PostGIS: `postgis/postgis:17-3.7@sha256:09c7e577b69120e6895815344fde4ab2dbf985e499175354c36806dd36a26d28`
+  - MinIO (`rrjp-minio:RELEASE.2026-12-14T00-10-59Z`): `cgr.dev/chainguard/minio@sha256:d55f7d1f66811a6c43e045dcbda56809e1d7517af3e873db801970799a4a30b1` on `alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab`
+  - MinIO Client init (`rrjp-minio-init:pin-20261214`): `cgr.dev/chainguard/minio-client@sha256:42e12600bb3c827e81f6d65edd19d1f627f781963c614061b8b00d4453b02a86` on `alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab`
+  - ClamAV: `clamav/clamav:1.4@sha256:e52e6f2993b54546561fc1f574e5ceba98c05f1b09fc74471f54297cabb3f89b`
+- **Fail-Closed Bucket Initialization & Staging Authority (`infrastructure/minio/init-minio.sh`):** Idempotently provisions private `rrjp-staging`, `rrjp-media-vault`, and `--with-lock` Object-Lock-enabled `rrjp-docs-evidence` + 5 least-privilege IAM accounts, verifying `"Versioning":{"status":"Enabled"`, `"Policy":{"type":"none"`, and `"ObjectLock":{"enabled":"Enabled"` via `mc stat --json` without ignoring errors. Staging lifecycle uses explicit **`APPLICATION_AUTHORITATIVE_UPLOAD_REAPER`** (omitting unsafe bucket ILM auto-expiry rules so `UploadSession` capability TTLs, multipart cleanup, `object_keys` reference counts, legal holds, and durable `ObjectDeletionJob` records remain authoritative).
+- **Async Upload Completion, Bounded CDR & Access Controls:** `POST .../uploads/:sessionId/complete` performs fast validation, `HeadObject`, and short-TX `PROCESSING_PROMOTION` queueing returning **`202 Accepted`**, separating HTTP acceptance from bounded in-process workers (`MEDIA_DOC_PROCESSING_CONCURRENCY`, `PDF_CDR_CONCURRENCY`, `MEDIA_PROCESSING_TIMEOUT_MS`, `PDF_CDR_TIMEOUT_MS`, `PDF_CDR_MAX_PAGE_RENDER_MS`, `PDF_CDR_MAX_TOTAL_RENDER_PIXELS`, `UPLOAD_PROMOTION_LEASE_MS`, `UPLOAD_PROMOTION_MAX_ATTEMPTS`). Images run `sharp` EXIF/GPS stripping (`sharp.concurrency(1)`, 40 MP bound); PDFs run `ClamAV` + `pdfjs-dist` / `@napi-rs/canvas` / `pdf-lib` rasterization CDR. `CITIZENSHIP_ID` and raw evidence (`property:document:read_raw_evidence`) enforce strict admin RBAC + `AuditLog` tracking; public media requires `PUBLISHED` + `APPROVED` moderation + presigned URLs.
+- **Explicit Production & Worker Isolation Limitations:** Bounded in-process workers enforce semaphores, leases, memory budgets, and timeouts within the NestJS process and **do not provide OS/process isolation** — isolated external container worker pools (plus production S3 Object Lock, production KMS, and formal legal retention-policy sign-off) remain deferred to **Phase 4**; production `rishi_property` remains unmigrated at Phase 2.
+
+---
+
+## 7. Phase 3 Stage 3.5 & Stage 3.7 Additions — Public Marketplace Indexes & Deal Transaction Tables
+
+Applied locally to `rishi_property_mig_test` via `20261221140000_stage35_public_marketplace_indexes` and `20261221160000_stage37_deals_offers_bookings_commissions` (strictly additive in schema `app`; production `rishi_property` remains unmigrated).
+
+### 7.1 Stage 3.5 Public Marketplace Partial Indexes (`20261221140000_stage35_public_marketplace_indexes`)
+
+- `idx_properties_public_active_newest`, `idx_properties_public_active_land_area`, `idx_properties_public_active_price_unit` on `app.properties` aligned to `deleted_at IS NULL AND publication_status = 'PUBLISHED' AND transaction_status IN ('AVAILABLE', 'IN_NEGOTIATION', 'UNDER_OFFER')`.
+- `idx_properties_public_sold_showcase_month_sold_at` on `app.properties` aligned to `deleted_at IS NULL AND publication_status = 'PUBLISHED' AND transaction_status = 'SOLD' AND purpose = 'SALE' AND allow_public_sold_showcase = true`.
+- `idx_property_media_public_approved_cover` on `app.property_media` for batched cover/gallery reads.
+
+### 7.2 Stage 3.7 Deal, Offer, Booking, Site Visit, Due Diligence, Transfer & Commission Models (`20261221160000_stage37_deals_offers_bookings_commissions`)
+
+- **New Enums (8):** `DealCaseStatus`, `OfferStatus`, `BookingStatus`, `SiteVisitStatus`, `DueDiligenceItemStatus`, `OwnershipTransferStage`, `CommissionRuleType`, `CommissionStatus`.
+- **New Tables (8):**
+  - `app.deal_cases` (`DealCase`) with partial unique index `uq_deal_cases_active_per_property` (`WHERE status IN ('BOOKED', 'DUE_DILIGENCE', 'CLOSING_PENDING')`).
+  - `app.property_offers` (`PropertyOffer`) with `chk_property_offers_amount_positive` and partial unique index `uq_property_offers_accepted_per_deal` (`WHERE status = 'ACCEPTED'`).
+  - `app.offer_negotiation_logs` (`OfferNegotiationLog`) protected by append-only trigger `trg_offer_negotiation_logs_append_only` (`BEFORE UPDATE OR DELETE`), and `UPDATE`/`DELETE` revoked from `rrjp_runtime` in `infrastructure/database/scripts/apply-runtime-privileges.sql`.
+  - `app.property_bookings` (`PropertyBooking`) with `chk_property_bookings_amounts` and partial unique index `uq_property_bookings_active_per_property` (`WHERE status IN ('PENDING_PAYMENT', 'PAYMENT_CLAIMED', 'PARTIALLY_VERIFIED', 'CONFIRMED')`).
+  - `app.site_visits` (`SiteVisit`, default timezone `Asia/Kathmandu`).
+  - `app.due_diligence_items` (`DueDiligenceItem`, unique `(deal_case_id, item_code)`).
+  - `app.ownership_transfer_coordinations` (`OwnershipTransferCoordination`, unique `deal_case_id`).
+  - `app.commission_records` (`CommissionRecord`) with `chk_commission_records_amounts` (`settled_amount_npr <= calculated_amount_npr`).

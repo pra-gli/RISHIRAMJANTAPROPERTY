@@ -20,6 +20,6 @@ export default defineConfig({
     ].join('\n'),
   },
   datasource: {
-    url: env('DATABASE_URL'),
+    url: process.env.MIGRATOR_DATABASE_URL?.trim() || env('DATABASE_URL'),
   },
 });

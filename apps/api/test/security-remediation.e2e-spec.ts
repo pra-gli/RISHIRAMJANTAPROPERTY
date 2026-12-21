@@ -80,6 +80,15 @@ describe('Phase 2.1 Security Remediation Regression (e2e)', () => {
     await app.init();
 
     prisma = moduleFixture.get(PrismaService);
+    const dbCheck = await prisma.$queryRaw<Array<{ db: string }>>`
+      SELECT current_database() AS db
+    `;
+    if (dbCheck[0]?.db !== 'rishi_property_mig_test') {
+      await app.close();
+      throw new Error(
+        `ABORTING E2E TEST: expected "rishi_property_mig_test", got "${String(dbCheck[0]?.db)}"`,
+      );
+    }
     delivery = moduleFixture.get(VERIFICATION_DELIVERY);
     authzService = moduleFixture.get(AuthorizationService);
     usersService = moduleFixture.get(UsersService);

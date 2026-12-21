@@ -1,0 +1,10 @@
+# Pinned MinIO Client (mc) matching pinned MinIO RELEASE.2026-12-14T00-10-59Z init toolchain
+FROM cgr.dev/chainguard/minio-client@sha256:42e12600bb3c827e81f6d65edd19d1f627f781963c614061b8b00d4453b02a86 AS mc_bin
+
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+RUN apk add --no-cache curl ca-certificates
+COPY --from=mc_bin /usr/bin/mc /usr/bin/mc
+COPY init-minio.sh /init-minio.sh
+COPY policies /policies
+RUN tr -d '\r' < /init-minio.sh > /init-minio.sh.tmp && mv /init-minio.sh.tmp /init-minio.sh && chmod +x /init-minio.sh
+ENTRYPOINT ["/bin/sh", "/init-minio.sh"]

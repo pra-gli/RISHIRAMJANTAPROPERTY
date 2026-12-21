@@ -14,6 +14,7 @@ import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard.js';
 import { AuthorizationModule } from './modules/authorization/authorization.module.js';
 import { PermissionsGuard } from './modules/authorization/guards/permissions.guard.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { PropertiesModule } from './modules/properties/properties.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -36,6 +37,7 @@ import { UsersModule } from './modules/users/users.module.js';
     AuthorizationModule,
     AuthModule,
     UsersModule,
+    PropertiesModule,
     HealthModule,
   ],
   providers: [

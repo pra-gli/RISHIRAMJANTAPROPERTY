@@ -35,6 +35,23 @@ export interface EffectiveUserAccess {
   }>;
 }
 
+export interface BranchScopedAssignment {
+  assignmentId: string;
+  roleCode: string;
+  branchId: string | null;
+  branchCode: string | null;
+  branchIsActive: boolean | null;
+  isGlobal: boolean;
+  expiresAt: Date | null;
+  permissionCodes: ReadonlySet<string>;
+}
+
+export interface BranchScopedAccess {
+  userId: string;
+  userCategory: UserCategory;
+  assignments: readonly BranchScopedAssignment[];
+}
+
 @Injectable()
 export class AuthorizationService {
   constructor(
@@ -120,6 +137,124 @@ export class AuthorizationService {
       permissionCodes,
       assignments,
     };
+  }
+
+  /**
+   * Resolves active, non-expired internal role assignments while keeping each
+   * assignment's branch scope and permission set isolated to prevent cross-branch bleed.
+   */
+  async getBranchScopedAssignments(
+    userId: string,
+  ): Promise<BranchScopedAccess> {
+    const now = new Date();
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        userCategory: true,
+        deletedAt: true,
+        status: true,
+        userRoles: {
+          where: {
+            revokedAt: null,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          select: {
+            id: true,
+            branchId: true,
+            expiresAt: true,
+            branch: {
+              select: {
+                id: true,
+                code: true,
+                isActive: true,
+              },
+            },
+            role: {
+              select: {
+                code: true,
+                permissions: {
+                  select: {
+                    permission: {
+                      select: { code: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (
+      !user ||
+      user.deletedAt !== null ||
+      user.status !== AccountStatus.ACTIVE ||
+      user.userCategory !== UserCategory.INTERNAL
+    ) {
+      return {
+        userId,
+        userCategory: user?.userCategory ?? UserCategory.CUSTOMER,
+        assignments: [],
+      };
+    }
+
+    const assignments: BranchScopedAssignment[] = user.userRoles.map(
+      (assignment) => {
+        const permissionCodes = new Set(
+          assignment.role.permissions.map((rp) => rp.permission.code),
+        );
+
+        // Only SUPER_ADMIN without a branch restriction holds explicit global scope.
+        // Never infer global cross-branch access from branchId = null on other roles.
+        const isGlobal =
+          assignment.role.code === 'SUPER_ADMIN' &&
+          assignment.branchId === null;
+
+        return {
+          assignmentId: assignment.id,
+          roleCode: assignment.role.code,
+          branchId: assignment.branchId,
+          branchCode: assignment.branch?.code ?? null,
+          branchIsActive: assignment.branch ? assignment.branch.isActive : null,
+          isGlobal,
+          expiresAt: assignment.expiresAt,
+          permissionCodes,
+        };
+      },
+    );
+
+    return {
+      userId: user.id,
+      userCategory: user.userCategory,
+      assignments,
+    };
+  }
+
+  hasBranchScopedPermission(
+    access: BranchScopedAccess,
+    permissionCode: string,
+    targetBranchId: string,
+  ): boolean {
+    if (access.userCategory !== UserCategory.INTERNAL) {
+      return false;
+    }
+
+    return access.assignments.some((assignment) => {
+      if (!assignment.permissionCodes.has(permissionCode)) {
+        return false;
+      }
+
+      if (assignment.isGlobal) {
+        return true;
+      }
+
+      return (
+        assignment.branchId === targetBranchId &&
+        assignment.branchIsActive === true
+      );
+    });
   }
 
   private async finalizeExpiredRolesInTx(

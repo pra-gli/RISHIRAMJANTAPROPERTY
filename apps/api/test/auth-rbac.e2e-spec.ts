@@ -90,6 +90,15 @@ describe('Phase 2 Identity, Auth, RBAC & Security (e2e)', () => {
     await app.init();
 
     prisma = moduleFixture.get(PrismaService);
+    const dbCheck = await prisma.$queryRaw<Array<{ db: string }>>`
+      SELECT current_database() AS db
+    `;
+    if (dbCheck[0]?.db !== 'rishi_property_mig_test') {
+      await app.close();
+      throw new Error(
+        `ABORTING E2E TEST: expected "rishi_property_mig_test", got "${String(dbCheck[0]?.db)}"`,
+      );
+    }
     authzService = moduleFixture.get(AuthorizationService);
     delivery = moduleFixture.get(VERIFICATION_DELIVERY);
   });

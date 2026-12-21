@@ -1,0 +1,9 @@
+# Pinned MinIO RELEASE.2026-12-14T00-10-59Z binary (immutable repo digest)
+FROM cgr.dev/chainguard/minio@sha256:d55f7d1f66811a6c43e045dcbda56809e1d7517af3e873db801970799a4a30b1 AS minio_bin
+
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+RUN apk add --no-cache curl ca-certificates && adduser -D -u 65532 minio && mkdir -p /data && chown -R 65532:65532 /data
+COPY --from=minio_bin /usr/bin/minio /usr/bin/minio
+USER 65532
+EXPOSE 9000 9001
+ENTRYPOINT ["/usr/bin/minio"]

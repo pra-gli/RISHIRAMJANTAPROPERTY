@@ -10,10 +10,10 @@ import {
 } from './seed.js';
 
 describe('Phase 3 Stage 3.1 Seed Definitions & Idempotency (unit)', () => {
-  it('defines 7 Phase 2 permissions plus 24 Phase 3 permissions (31 unique codes total)', () => {
-    expect(SYSTEM_PERMISSIONS).toHaveLength(31);
+  it('defines 7 Phase 2 permissions plus 26 Phase 3 permissions (33 unique codes total)', () => {
+    expect(SYSTEM_PERMISSIONS).toHaveLength(33);
     const codes = new Set(SYSTEM_PERMISSIONS.map((p) => p.code));
-    expect(codes.size).toBe(31);
+    expect(codes.size).toBe(33);
   });
 
   it('enforces STAFF vs ADMIN/SUPER_ADMIN approval separation of duties in RBAC matrix', () => {
@@ -32,6 +32,8 @@ describe('Phase 3 Stage 3.1 Seed Definitions & Idempotency (unit)', () => {
       'property:transaction:manage',
       'property:transaction:close',
       'property:location:disclose_exact',
+      'property:legal_hold:manage',
+      'property:document:read_raw_evidence',
     ];
 
     for (const perm of adminOnlyPropertyPerms) {
@@ -126,6 +128,9 @@ describe('Phase 3 Stage 3.1 Seed Definitions & Idempotency (unit)', () => {
             code: create.code,
           }),
         ),
+      },
+      deletionCircuitBreaker: {
+        upsert: vi.fn(() => Promise.resolve({ id: 1, isTripped: false })),
       },
     } as unknown as PrismaClient;
 
